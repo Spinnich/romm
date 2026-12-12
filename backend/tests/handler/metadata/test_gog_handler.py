@@ -632,7 +632,11 @@ async def test_get_rom_prefers_the_game_to_a_dlc_beside_it_by_id(library: Path):
     rom = await handler.get_rom(ROM, "DK2", [dlc, game])
 
     service.search_products.assert_not_awaited()
-    assert service.get_game.await_args_list[-1].args == (1207658934,)
+    # The game picked over the DLC is built from that fetch, not fetched again.
+    assert [call.args for call in service.get_game.await_args_list] == [
+        (1,),
+        (1207658934,),
+    ]
     assert rom["gog_id"] == 1207658934
 
 

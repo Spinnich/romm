@@ -481,13 +481,12 @@ class GogHandler(MetadataHandler):
         if not installers:
             return GogRom(gog_id=None)
 
-        gog_id = await self._installer_product_id(
+        game = await self._installer_product(
             [installer["file"] for installer, _ in installers]
         )
-        if gog_id is not None:
-            gog_rom = await self.get_rom_by_id(rom, gog_id)
-            if gog_rom.get("gog_id"):
-                return gog_rom
+        if game is not None:
+            release = await self._gamesdb_release(game["_embedded"]["product"]["id"])
+            return await self._rom_from_game(rom, game, release)
 
         # Every title is checked against every installer, since a DLC installer
         # can sit beside the base game's.
@@ -531,15 +530,21 @@ class GogHandler(MetadataHandler):
 
         game, release = await asyncio.gather(
             self.gog_service.get_game(gog_id),
-            _unless_unavailable(
-                self.gog_service.get_gamesdb_release(gog_id),
-                f"gamesdb release {gog_id}",
-            ),
+            self._gamesdb_release(gog_id),
         )
         if not game:
             log.debug("Could not find GOG product %s", gog_id)
             return GogRom(gog_id=None)
+        return await self._rom_from_game(rom, game, release)
 
+    async def _gamesdb_release(self, gog_id: int) -> GogGamesdbRelease | None:
+        return await _unless_unavailable(
+            self.gog_service.get_gamesdb_release(gog_id), f"gamesdb release {gog_id}"
+        )
+
+    async def _rom_from_game(
+        self, rom: Rom | None, game: GogGame, release: GogGamesdbRelease | None
+    ) -> GogRom:
         gog_rom = self._build_rom(game, release)
         metadata = gog_rom["gog_metadata"]
         # A candidate's DLCs never reach the match picker, and cost a request each.
@@ -701,25 +706,25 @@ class GogHandler(MetadataHandler):
             )
         return None
 
-    async def _installer_product_id(self, installers: Sequence[RomFile]) -> int | None:
+    async def _installer_product(self, installers: Sequence[RomFile]) -> GogGame | None:
         """The product the installers' file lists name, preferring a game to its DLC."""
         found_ids = await asyncio.gather(*map(self._installer_ids, installers))
         listed = [found for found in found_ids if found is not None]
         ids = sorted({gog_id for found in listed for gog_id in found})
         # An installer that lists no ID may be the game's, so a lone ID may be a DLC.
         if len(ids) == 1 and all(listed):
-            return ids[0]
+            return await self.gog_service.get_game(ids[0])
 
         # A game's ID predates its DLCs', so ascending order usually stops at the first.
-        dlc_id: int | None = None
+        dlc: GogGame | None = None
         for gog_id in ids[:GOG_DLC_LIMIT]:
             game = await self.gog_service.get_game(gog_id)
             if not game:
                 continue
             if game["_embedded"]["productType"].upper() != GOG_DLC_PRODUCT_TYPE:
-                return gog_id
-            dlc_id = dlc_id or gog_id
-        return dlc_id if all(listed) else None
+                return game
+            dlc = dlc or game
+        return dlc if all(listed) else None
 
     @staticmethod
     def _find_installers(files: Sequence[RomFile]) -> list[_Installer]:
