@@ -37,6 +37,7 @@ const defaultHeartbeat: Heartbeat = {
     CSDB_API_ENABLED: false,
     STEAM_API_ENABLED: false,
     GOG_API_ENABLED: false,
+    STEAM_LIBRARY_ENABLED: false,
     LIBRETRO_API_ENABLED: false,
   },
   FILESYSTEM: {

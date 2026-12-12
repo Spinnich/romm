@@ -22,6 +22,7 @@ from main import app
 from sqlalchemy import update
 from tests.auth_helpers import bearer, hide
 from tests.factories import (
+    make_firmware,
     make_platform,
     make_rom,
     make_save,
@@ -118,6 +119,7 @@ from models.platform import Platform
 from models.rom import Rom, RomFile, RomFileCategory, SaveTargetLayout
 from models.user import Role, User
 from utils.memory_cards import content_hash_of_bytes
+from utils.secret_box import seal
 from utils.uploads import apply_datetime_tag
 
 # ── Fixtures / helpers ────────────────────────────────────────────────────────
@@ -757,12 +759,13 @@ def _snes(value, **container) -> ResolvedContainer:
     return _resolved(_webstation(platforms={"snes": value}, **container))
 
 
-def _warnings_of(caplog, build):
-    """Run `build` with the romm logger captured, returning its result."""
+def _warnings_of(caplog, build, level=logging.WARNING):
+    """Run `build` with the romm logger captured from `level` (warnings
+    unless a lower level is asked for), returning its result."""
     romm_logger = logging.getLogger("romm")
     romm_logger.addHandler(caplog.handler)
     try:
-        with caplog.at_level(logging.WARNING, logger="romm"):
+        with caplog.at_level(level, logger="romm"):
             return build()
     finally:
         romm_logger.removeHandler(caplog.handler)
@@ -11463,6 +11466,14 @@ def test_raise_http_error_still_raises_502_for_a_plain_broker_error():
     assert raised.value.status_code == 502
 
 
+def test_raise_http_error_can_leave_the_broker_reply_out_of_the_502():
+    exc = _http_error(500)
+    with patch.object(exc, "read", side_effect=_reads(b"boom")):
+        with pytest.raises(HTTPException) as raised:
+            broker.raise_http_error(exc, show_detail=False)
+    assert raised.value.detail == "Broker returned 500"
+
+
 def test_broker_error_body_gives_up_on_a_slow_body():
     exc = _http_error(500)
     with (
@@ -13163,9 +13174,10 @@ def test_the_activate_body_carries_the_multiplayer_flag(client, access_token, ro
     assert request.call_args.kwargs["body"]["multiplayer"] is True
 
 
-def _activate_body(client, token, rom: Rom) -> dict[str, Any]:
-    """Claim through the webstation protocol and return the activate body."""
-    with _streaming(_ws_for(rom)):
+def _activate_body(client, token, rom: Rom, **overrides) -> dict[str, Any]:
+    """Claim through the webstation protocol and return the activate body,
+    with `overrides` applied to the container entry."""
+    with _streaming({**_ws_for(rom), **overrides}):
         with patch(
             "handler.streaming.broker.request", return_value={"url": "/room/x"}
         ) as request:
@@ -13184,6 +13196,248 @@ def test_the_activate_body_carries_the_rom_language(client, access_token, rom: R
     db_rom_handler.update_rom(rom.id, {"languages": ["French"]})
 
     assert _activate_body(client, access_token, rom)["rom"]["language"] == "fr"
+
+
+# ── RetroAchievements login on activate ──────────────────────────────────────
+
+RA_TOKEN = "tok456secret"  # nosec B105
+
+
+def _seal_login_for(user_id: int, username: str = "alice") -> str:
+    """Store a linked login the way `ra_login.link` does; returns the sealed value."""
+    sealed = seal({"username": username, "token": RA_TOKEN})
+    db_user_handler.update_user(
+        user_id, {"ra_login_sealed": sealed, "ra_username": username}
+    )
+    return sealed
+
+
+def _sealed_of(user_id: int) -> str | None:
+    user = db_user_handler.get_user(user_id)
+    assert user is not None
+    return user.ra_login_sealed
+
+
+def test_the_activate_body_carries_the_linked_ra_login(
+    client, access_token, admin_user: User, rom: Rom
+):
+    """Every game session gets the login, whatever the emulator: the broker
+    decides which emulator can use it."""
+    _seal_login_for(admin_user.id)
+
+    body = _activate_body(client, access_token, rom)
+
+    assert body["retroachievements"] == {"username": "alice", "token": RA_TOKEN}
+    assert "retroachievements" not in body["user"]
+
+
+def test_the_activate_body_has_no_login_block_when_none_is_linked(
+    client, access_token, rom: Rom
+):
+    assert "retroachievements" not in _activate_body(client, access_token, rom)
+
+
+def test_the_activate_body_has_no_login_block_after_unlinking(
+    client, access_token, admin_user: User, rom: Rom
+):
+    _seal_login_for(admin_user.id)
+    response = client.delete(
+        f"/api/users/{admin_user.id}/ra/login", headers=bearer(access_token)
+    )
+    assert response.status_code == 200, response.text
+
+    assert "retroachievements" not in _activate_body(client, access_token, rom)
+
+
+def test_an_unsealable_login_sends_nothing_and_still_launches(
+    client, access_token, admin_user: User, rom: Rom, caplog
+):
+    db_user_handler.update_user(admin_user.id, {"ra_login_sealed": "not-a-seal"})
+    romm_logger = logging.getLogger("romm")
+    romm_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger="romm"):
+            with _streaming(_ws_for(rom)):
+                with patch(
+                    "handler.streaming.broker.request", return_value={"url": "/room/x"}
+                ) as request:
+                    response = client.post(
+                        "/api/streaming/sessions",
+                        json={"rom_id": rom.id},
+                        headers=bearer(access_token),
+                    )
+    finally:
+        romm_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 202, response.text
+    assert "retroachievements" not in request.call_args.kwargs["body"]
+    assert "could not unseal" in caplog.text
+    assert "not-a-seal" not in caplog.text
+
+
+def test_the_desktop_activate_carries_no_ra_login(
+    client, access_token, admin_user: User
+):
+    _seal_login_for(admin_user.id)
+    with _streaming(_webstation()):
+        with patch(
+            "handler.streaming.broker.request", return_value={"url": "/room/x"}
+        ) as request:
+            response = client.post(
+                "/api/streaming/desktop",
+                json={"container": _key_of(_webstation())},
+                headers=bearer(access_token),
+            )
+
+    assert response.status_code == 200, response.text
+    assert request.call_args.kwargs["body"]["emulator"] == "desktop"
+    assert "retroachievements" not in request.call_args.kwargs["body"]
+
+
+def test_activate_sends_a_login_linked_after_the_user_was_loaded(admin_user: User):
+    """The claim loads the user before it launches; a link in between counts."""
+    user = db_user_handler.get_user(admin_user.id)
+    assert user is not None
+    _seal_login_for(admin_user.id)
+
+    with patch(
+        "handler.streaming.broker.request", return_value={"url": "/room/x"}
+    ) as request:
+        webstation.activate(
+            _snes("retroarch"),
+            session_id="s",
+            user=user,
+            emulator="retroarch",
+            rom={"id": 1, "name": "Game", "platform": "snes"},
+        )
+
+    assert request.call_args.kwargs["body"]["retroachievements"] == {
+        "username": "alice",
+        "token": RA_TOKEN,
+    }
+
+
+def test_activate_and_its_failure_log_no_ra_token(
+    client, access_token, admin_user: User, rom: Rom, caplog
+):
+    _seal_login_for(admin_user.id)
+    romm_logger = logging.getLogger("romm")
+    romm_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="romm"):
+            _activate_body(client, access_token, rom)
+            with _streaming(_ws_for(rom)):
+                with patch(
+                    "handler.streaming.broker.request",
+                    side_effect=OSError("refused"),
+                ):
+                    failed = client.post(
+                        "/api/streaming/sessions",
+                        json={"rom_id": rom.id},
+                        headers=bearer(access_token),
+                    )
+    finally:
+        romm_logger.removeHandler(caplog.handler)
+
+    assert RA_TOKEN not in caplog.text
+    assert RA_TOKEN not in failed.text
+
+
+def test_a_broker_echoing_the_ra_token_leaves_it_out_of_the_502_and_logs(
+    admin_user: User, caplog
+):
+    user = db_user_handler.get_user(admin_user.id)
+    assert user is not None
+    _seal_login_for(admin_user.id)
+    echo = json.dumps(
+        {"detail": {"retroachievements": {"username": "alice", "token": RA_TOKEN}}}
+    ).encode()
+    exc = _http_error(422)
+    romm_logger = logging.getLogger("romm")
+    romm_logger.addHandler(caplog.handler)
+    try:
+        with (
+            caplog.at_level(logging.ERROR, logger="romm"),
+            patch.object(exc, "read", side_effect=_reads(echo)),
+            patch("handler.streaming.broker.request", side_effect=exc),
+            pytest.raises(HTTPException) as raised,
+        ):
+            webstation.activate(
+                _snes("retroarch"),
+                session_id="s",
+                user=user,
+                emulator="retroarch",
+                rom={"id": 1, "name": "Game", "platform": "snes"},
+            )
+    finally:
+        romm_logger.removeHandler(caplog.handler)
+
+    assert raised.value.status_code == 502
+    assert raised.value.detail == "Broker returned 422"
+    assert "broker HTTP error 422" in caplog.text
+    assert RA_TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "how", ["release", "save-and-exit", "release-all", "abandoned"]
+)
+def test_no_exit_path_touches_the_linked_login(
+    client, access_token, admin_user: User, rom: Rom, how: str
+):
+    """The login flows one way, RomM to broker: no exit asks the broker for it
+    or writes the column."""
+    sealed = _seal_login_for(admin_user.id)
+    container = _webstation_for(rom)
+    with _streaming(container):
+        _claim_webstation_ok(client, access_token, rom.id)
+        with (
+            patch(
+                "handler.streaming.webstation.exit_session",
+                return_value={"state_saved": False},
+            ),
+            patch("handler.streaming.background.spawn_sync_task") as spawn,
+            patch("handler.streaming.broker.request_safe", return_value={}) as safe,
+            patch(
+                "handler.streaming.broker.request", return_value={"state_saved": False}
+            ) as request,
+        ):
+            if how == "release":
+                response = client.delete(
+                    f"/api/streaming/sessions/{rom.platform_slug}",
+                    headers=bearer(access_token),
+                )
+            elif how == "save-and-exit":
+                response = client.post(
+                    f"/api/streaming/sessions/{rom.platform_slug}/save-and-exit",
+                    json={"wait": False},
+                    headers=bearer(access_token),
+                )
+            elif how == "release-all":
+                response = client.delete(
+                    "/api/streaming/sessions", headers=bearer(access_token)
+                )
+            else:
+                _age_session_on(
+                    container, session_store._STREAMING_SESSION_STALE_SECONDS + 60
+                )
+                session = json.loads(_session_raw(container))
+                asyncio.run(
+                    lifecycle.teardown_abandoned_session(
+                        _resolved(container),
+                        _key_of(container),
+                        session,
+                        claimed_by=admin_user.id,
+                    )
+                )
+                response = None
+            for spawned in (c.args[0] for c in spawn.call_args_list):
+                spawned.close()
+
+    if response is not None:
+        assert response.status_code == 200, response.text
+    paths = [c.args[1] for c in safe.call_args_list + request.call_args_list]
+    assert not [p for p in paths if "retroachievements" in p]
+    assert _sealed_of(admin_user.id) == sealed
 
 
 def test_the_rom_language_is_reduced_to_an_iso_code(client, access_token, rom: Rom):
@@ -13250,6 +13504,315 @@ def test_the_interface_language_sits_beside_the_rom_not_inside_it(
     body = _activate_body(client, access_token, rom)
 
     assert "gui_language" not in body["rom"]
+
+
+def test_the_activate_body_carries_the_platforms_firmware(
+    client, access_token, rom: Rom, platform: Platform
+):
+    """The broker copies each BIOS to where the emulator looks for it, so a
+    player who uploaded them to the platform has nothing to set up by hand."""
+    make_firmware(
+        platform,
+        "dc_boot.bin",
+        md5_hash="e10c53c2f8b90bab96ead2d368858623",
+        sha1_hash="8951d1bb219ab2ff8583033d2119c899cc81f18c",
+        file_size_bytes=2097152,
+    )
+
+    body = _activate_body(client, access_token, rom)
+
+    assert body["firmware"] == [
+        {
+            "file_name": "dc_boot.bin",
+            "path": f"{LIBRARY_BASE_PATH}/{platform.fs_slug}/bios/dc_boot.bin",
+            "size": 2097152,
+            "md5": "e10c53c2f8b90bab96ead2d368858623",
+            "sha1": "8951d1bb219ab2ff8583033d2119c899cc81f18c",
+        }
+    ]
+
+
+def test_firmware_paths_follow_the_containers_library_path(
+    client, access_token, rom: Rom, platform: Platform
+):
+    """A container that mounts the library elsewhere gets paths valid inside it,
+    the same as the rom path."""
+    make_firmware(platform, "bios.bin")
+
+    body = _activate_body(client, access_token, rom, library_path="/mnt/games/")
+
+    assert body["firmware"][0]["path"] == f"/mnt/games/{platform.fs_slug}/bios/bios.bin"
+
+
+def test_firmware_missing_from_the_library_is_left_out(
+    client, access_token, rom: Rom, firmware, missing_firmware
+):
+    """A file the last scan could not find would only fail on the broker."""
+    body = _activate_body(client, access_token, rom)
+
+    assert [entry["file_name"] for entry in body["firmware"]] == ["present.bin"]
+
+
+def test_firmware_of_other_platforms_is_left_out(
+    client, access_token, rom: Rom, other_platform: Platform
+):
+    """Only the launched game's platform is copied in."""
+    make_firmware(other_platform, "other.bin")
+
+    assert _activate_body(client, access_token, rom)["firmware"] == []
+
+
+def test_firmware_without_hashes_sends_none(
+    client, access_token, rom: Rom, platform: Platform
+):
+    """An empty hash column is no hash, so the broker reads the file instead of
+    checking it against an empty string."""
+    make_firmware(platform, "bios.bin", md5_hash="", sha1_hash="")
+
+    entry = _activate_body(client, access_token, rom)["firmware"][0]
+
+    assert entry["md5"] is None
+    assert entry["sha1"] is None
+
+
+def test_a_failing_firmware_lookup_still_launches(
+    client, access_token, rom: Rom, platform: Platform, caplog
+):
+    """The firmware is optional, so a lookup that breaks on that one query
+    leaves the list off and the game still starts."""
+    with patch(
+        "handler.streaming.webstation.db_firmware_handler.list_firmware",
+        side_effect=RuntimeError("db down"),
+    ):
+        body = _warnings_of(caplog, lambda: _activate_body(client, access_token, rom))
+
+    assert "firmware" not in body
+    assert body["rom"]["id"] == rom.id
+    logged = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.ERROR
+        and f"could not list firmware for platform {platform.id}" in r.getMessage()
+    ]
+    assert logged
+    assert all(r.exc_info is not None for r in logged)
+
+
+def test_a_container_on_another_protocol_is_sent_no_firmware(
+    client, access_token, rom: Rom
+):
+    """Only the webstation broker places firmware, so no other container
+    triggers the lookup."""
+    with (
+        _streaming(_container_for(rom)),
+        patch("handler.streaming.commands.launch"),
+        patch("handler.streaming.webstation.firmware_payload") as payload,
+    ):
+        r = _claim(client, access_token, rom.id)
+
+    assert r.status_code == 202
+    payload.assert_not_called()
+
+
+def _dc_flycast() -> ResolvedContainer:
+    return _resolved(_webstation(platforms={"dc": "flycast"}))
+
+
+def _activate_flycast(firmware: webstation.FirmwarePayload | None) -> dict[str, Any]:
+    return webstation.activate(
+        _dc_flycast(),
+        session_id="s",
+        user=MagicMock(id=1, username="u"),
+        emulator="flycast",
+        rom={"id": 1, "name": "Game", "platform": "dc"},
+        firmware=firmware,
+    )
+
+
+def test_activate_leaves_the_firmware_key_off_when_there_is_no_list():
+    """An older broker never sees a field it does not know."""
+    with patch(
+        "handler.streaming.broker.request", return_value={"url": "/room/x"}
+    ) as request:
+        _activate_flycast(None)
+
+    assert "firmware" not in request.call_args.kwargs["body"]
+
+
+def _activate_with_report(
+    caplog, report: Any, level: int = logging.WARNING
+) -> list[logging.LogRecord]:
+    """Activate against a broker that answers with this firmware report and
+    return the romm log records at `level` or above."""
+    with patch(
+        "handler.streaming.broker.request",
+        return_value={"url": "/room/x", "firmware": report},
+    ):
+        _warnings_of(caplog, lambda: _activate_flycast([]), level)
+    return [r for r in caplog.records if r.levelno >= level]
+
+
+def _counts_lines(records: list[logging.LogRecord]) -> list[logging.LogRecord]:
+    return [r for r in records if "broker firmware on" in r.getMessage()]
+
+
+def _report(**buckets: list[Any]) -> dict[str, list[Any]]:
+    """A broker firmware report: all five lists, empty unless given."""
+    return {key: buckets.get(key, []) for key in webstation._FIRMWARE_BUCKETS}
+
+
+def test_a_broker_report_with_failed_firmware_is_logged_as_a_warning(caplog):
+    """The broker skips a BIOS it cannot place without failing the launch, so
+    RomM's log is where an admin finds out, and which container it was."""
+    warnings = _activate_with_report(caplog, _report(failed=["dc_boot.bin"]))
+
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert (
+        f"broker on {_dc_flycast().key} could not place 1 firmware file(s) for flycast"
+        in message
+    )
+    assert "dc_boot.bin" in message
+
+
+def test_a_long_failed_list_is_cut_short_in_the_warning(caplog):
+    """A whole platform outside ROM_ROOT fails every launch; one line says so
+    without listing every file."""
+    names = [f"bios{i:02}.bin" for i in range(25)]
+    warnings = _activate_with_report(caplog, _report(failed=names))
+
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "could not place 25 firmware file(s)" in message
+    assert "bios09.bin" in message
+    assert "bios10.bin" not in message
+    assert "and 15 more" in message
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {**_report(), "failed": "dc_boot.bin"},
+        {"placed": ["/config/dc_boot.bin"]},
+        {key: [] for key in webstation._FIRMWARE_BUCKETS if key != "failed"},
+        {**_report(), "placed": "oops"},
+        "garbage",
+        ["dc_boot.bin"],
+    ],
+    ids=[
+        "failed-not-a-list",
+        "only-placed",
+        "no-failed-key",
+        "placed-not-a-list",
+        "a-string",
+        "a-list",
+    ],
+)
+def test_a_report_that_is_not_five_lists_is_warned_about(caplog, report):
+    """The broker always sends all five lists, so any other shape is not read
+    as a clean report."""
+    records = _activate_with_report(caplog, report, logging.INFO)
+
+    warnings = [r for r in records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "unreadable firmware report" in warnings[0].getMessage()
+    assert not _counts_lines(records)
+
+
+def test_failed_names_in_the_warning_are_quoted_and_cut_short(caplog):
+    """A broker name is shown quoted and at most 128 characters long, and any
+    value that is not a string is shown by its type name, so nothing the broker
+    sends can forge or flood the log line."""
+    long_name = "x" * 500
+    warnings = _activate_with_report(
+        caplog,
+        _report(failed=["evil\nINFO forged line", long_name, 7, {"x": "Q" * 999}]),
+    )
+
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "\n" not in message
+    assert "'evil\\nINFO forged line'" in message
+    assert f"'{'x' * 128}'" in message
+    assert "x" * 129 not in message
+    assert "<int>" in message
+    assert "<dict>" in message
+    assert "Q" not in message
+
+
+def test_the_counts_line_names_only_the_report_buckets(caplog):
+    """Keys the broker adds beyond its five lists stay out of the log line, and
+    the full report is not repeated in the activation line."""
+    records = _activate_with_report(
+        caplog,
+        {**_report(placed=["/config/dc_boot.bin"]), "x" * 300: [1, 2]},
+        logging.INFO,
+    )
+
+    lines = _counts_lines(records)
+    assert len(lines) == 1
+    assert lines[0].levelno == logging.INFO
+    args = lines[0].args
+    assert isinstance(args, tuple)
+    assert args[2] == {
+        "placed": 1,
+        "unchanged": 0,
+        "kept": 0,
+        "skipped": 0,
+        "failed": 0,
+    }
+    activated = [
+        r.getMessage()
+        for r in records
+        if r.getMessage().startswith("broker activated session")
+    ]
+    assert len(activated) == 1
+    assert "firmware" not in activated[0]
+
+
+def test_a_report_with_nothing_in_it_logs_at_debug_only(caplog):
+    """An emulator or platform with no firmware adds no info line per launch;
+    the counts still go to the debug log."""
+    records = _activate_with_report(caplog, _report(), logging.DEBUG)
+
+    assert [r.levelno for r in _counts_lines(records)] == [logging.DEBUG]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        _report(placed=["/config/dc_boot.bin"]),
+        _report(kept=["/config/dc_flash.bin"]),
+        _report(skipped=["b.bin"]),
+        None,
+    ],
+    ids=["clean", "kept-only", "skipped-only", "sync-off"],
+)
+def test_a_broker_report_without_failures_raises_no_warning(caplog, report):
+    """A player's own dump is kept on every launch by design, and an older or
+    sync-disabled broker sends no report, so none of these is worth a warning."""
+    assert not _activate_with_report(caplog, report)
+
+
+def test_the_fallback_activate_after_a_refused_save_still_carries_the_firmware(
+    client, access_token, rom: Rom, admin_user: User, platform: Platform
+):
+    """When the broker refuses the default save and RomM boots the newest
+    archive instead, the second activate sends the same firmware list."""
+    _add_save(rom, admin_user, "Game [retroarch a].saves.zip", "retroarch", "h1")
+    _add_save(rom, admin_user, "Game [2026-10-06_10-00-00].srm", "mgba", "h2")
+    make_firmware(platform, "bios.bin")
+
+    resp, activate, _hydrate, _sent, _session = _claim_refused_once(
+        client, access_token, rom, _refused_save(".import/save/Game.srm"), None
+    )
+
+    assert resp.status_code == 202
+    sent = [c.kwargs["firmware"] for c in activate.call_args_list]
+    assert len(sent) == 2
+    # Each activate is checked on its own, not one shared list against itself.
+    for firmware in sent:
+        assert [entry["file_name"] for entry in firmware] == ["bios.bin"]
 
 
 def test_a_claim_on_a_container_that_cannot_seat_a_joiner_stays_solo(

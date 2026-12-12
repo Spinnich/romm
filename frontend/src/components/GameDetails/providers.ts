@@ -83,6 +83,13 @@ export const PROVIDERS: Provider[] = [
       `https://hasheous.org/index.html?page=dataobjectdetail&type=game&id=${id}`,
   },
   {
+    key: "tgdb_id",
+    name: "TheGamesDB",
+    color: "var(--r-color-provider-hltb)",
+    logo: "/assets/scrappers/tgdb.png",
+    url: (id) => `https://thegamesdb.net/game.php?id=${id}`,
+  },
+  {
     key: "flashpoint_id",
     name: "Flashpoint",
     color: "var(--r-color-provider-flashpoint)",
@@ -137,6 +144,20 @@ export const PROVIDERS: Provider[] = [
         ? storeUrl
         : gogStoreSearchUrl(rom.name ?? "");
     },
+  },
+  {
+    key: "gamelist_id",
+    name: "ES-DE",
+    color: "var(--r-color-provider-hltb)",
+    logo: "/assets/scrappers/esde.png",
+    url: null,
+  },
+  {
+    key: "libretro_id",
+    name: "Libretro",
+    color: "var(--r-color-provider-hltb)",
+    logo: "/assets/scrappers/libretro.png",
+    url: null,
   },
 ];
 

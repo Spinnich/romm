@@ -1,4 +1,4 @@
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from .platform import PlatformSchema
 
@@ -28,6 +28,7 @@ class MetadataSourcesDict(TypedDict):
     CSDB_API_ENABLED: bool
     STEAM_API_ENABLED: bool
     GOG_API_ENABLED: bool
+    STEAM_LIBRARY_ENABLED: bool
     LIBRETRO_API_ENABLED: bool
 
 
@@ -130,3 +131,7 @@ class SetupPlatformsResponse(TypedDict):
     success: bool
     created_count: int
     message: str
+
+
+class HeartbeatLiveResponse(TypedDict):
+    status: Literal["ok"]

@@ -99,7 +99,7 @@ async def run_launch(
         and not (container.resumes_from_archive and archive_path is None)
     )
 
-    def activate() -> Any:
+    def activate(firmware: webstation.FirmwarePayload | None) -> Any:
         return webstation.activate(
             container,
             session_id=str(session["broker_session_id"]),
@@ -120,13 +120,17 @@ async def run_launch(
             resume_slot=resume_slot if resume_on_activate else None,
             memory_card_synced=memory_card_synced,
             multiplayer=multiplayer,
+            firmware=firmware,
         )
 
     try:
         # Wrapped in asyncio.to_thread because urllib is synchronous.
         if container.is_webstation:
+            firmware = await asyncio.to_thread(
+                webstation.firmware_payload, rom.platform_id, container.library_path
+            )
             try:
-                launch_result = await asyncio.to_thread(activate)
+                launch_result = await asyncio.to_thread(activate, firmware)
             except broker.ImportRefusedError as exc:
                 if not native_fallback:
                     raise
@@ -145,7 +149,7 @@ async def run_launch(
                 resume_on_activate = resume_on_activate and not (
                     container.resumes_from_archive and archive_path is None
                 )
-                launch_result = await asyncio.to_thread(activate)
+                launch_result = await asyncio.to_thread(activate, firmware)
         else:
             launch_result = await asyncio.to_thread(
                 commands.launch,

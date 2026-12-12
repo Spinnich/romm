@@ -22,8 +22,8 @@ import { useGameActions } from "@/composables/useGameActions";
 import { useUISettings } from "@/composables/useUISettings";
 import { RIcon, RTag, RTooltip } from "@/lib";
 import type { DetailedRom } from "@/stores/roms";
-import { romLogoPath } from "@/utils/romArtwork";
 import { versionedResourceUrl } from "@/utils/romFiles";
+import { romLogoPath } from "@/utils/romLogo";
 import { searchLocation } from "@/utils/searchLocation";
 
 defineOptions({ inheritAttrs: false });
