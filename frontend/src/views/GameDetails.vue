@@ -346,8 +346,8 @@ watch(
 const remakes = computed<RelatedGame[]>(() => igdb.value?.remakes ?? []);
 const remasters = computed<RelatedGame[]>(() => igdb.value?.remasters ?? []);
 const expansions = computed<RelatedGame[]>(() => igdb.value?.expansions ?? []);
-// IGDB's DLCs when it has any, since its covers and links are richer; GOG's
-// otherwise, which covers PC games IGDB lists no DLCs for.
+// Prefer IGDB's DLCs, whose covers and links are richer, and fall back to
+// GOG's for PC games that IGDB lists no DLCs for.
 const dlcs = computed<{
   items: RelatedGame[];
   source: RelatedGameSource;

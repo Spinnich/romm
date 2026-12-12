@@ -279,7 +279,7 @@ async function doSearch() {
 // SGDB serves a thumb resource and a full-resolution one; substituting
 // "thumb" → "grid" in the URL is how v1 derived the full image. We
 // keep the same swap so consumers receive the high-res URL. Steam
-// and GOG serve one URL per asset, handed off as is.
+// and GOG serve one URL per asset, which is passed through unchanged.
 function pickCover(url: string, provider: CoverProvider) {
   emitter?.emit(
     "updateUrlCover",

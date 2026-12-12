@@ -568,7 +568,7 @@ class UniversalPlatformSlug(enum.StrEnum):
     ZXS = "zxs"
 
 
-# The personal computer platforms storefronts like Steam and GOG sell for.
+# The personal computer platforms that storefronts such as Steam and GOG sell for.
 PC_PLATFORMS: Final[frozenset[UniversalPlatformSlug]] = frozenset(
     {UniversalPlatformSlug.WIN, UniversalPlatformSlug.LINUX, UniversalPlatformSlug.MAC}
 )

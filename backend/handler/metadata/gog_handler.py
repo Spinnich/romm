@@ -49,7 +49,7 @@ GOG_GAMESDB_PLATFORM: Final[str] = "gog"
 GOG_VERTICAL_COVER_SIZE: Final[tuple[int, int]] = (342, 482)
 GOG_HORIZONTAL_COVER_SIZE: Final[tuple[int, int]] = (1600, 740)
 
-# Regex to detect GOG product ID tags in filenames like (gog-1207664663)
+# Detects GOG product ID tags in filenames, such as (gog-1207664663).
 GOG_TAG_REGEX = provider_tag_regex("gog")
 
 # An installed game carries goggame-<product id>.info in its folder.
@@ -99,7 +99,7 @@ _VERSION_TOKEN: Final = re.compile(r"^\d+[.\-]\d")
 _BUILD_NUMBER_TOKEN: Final = re.compile(r"^\d{4,}$")
 _SLUG_SEPARATORS: Final = re.compile(r"[_\-]+")
 # macOS installers put a language between the slug and the version
-# (dungeon_keeper_2_enUS_1_7_.pkg), sometimes followed by "gog". Lowercase.
+# (dungeon_keeper_2_enUS_1_7_.pkg), sometimes followed by "gog". Codes are lowercase.
 GOG_INSTALLER_LANGUAGES: Final = frozenset(
     {
         "ar",
@@ -747,7 +747,7 @@ class GogHandler(MetadataHandler):
 
     @staticmethod
     async def _installer_title(rom_file: RomFile) -> str | None:
-        """The title a GOG installer carries, "" when it carries none, or None
+        """The title a GOG installer carries: "" when it carries none, and None
         when GOG did not build it."""
         from handler.filesystem import fs_rom_handler
 
@@ -806,8 +806,9 @@ class GogHandler(MetadataHandler):
         installer_stem: str,
         products: list[GogCatalogProduct],
     ) -> GogCatalogProduct | None:
-        """Return the product matching by exact title, installer slug, loose title,
-        edition-free title, then the one title whose part around a colon matches."""
+        """Return the product matched by exact title, installer slug, loose title or
+        edition-free title, in that order, or else the only one whose part around a
+        colon matches."""
         # No fuzzy fallback: it scores a sequel (Darkest Dungeon II) as high as the game.
         title_key = self._title_key(title)
         for product in products:
