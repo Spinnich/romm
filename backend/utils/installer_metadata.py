@@ -5,7 +5,6 @@ import itertools
 import lzma
 import re
 import struct
-import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -33,6 +32,22 @@ _XAR_HEADER: Final = struct.Struct(">4sHHQQI")
 _MAX_XAR_TOC_SIZE: Final[int] = 1024 * 1024
 _MAX_DISTRIBUTION_SIZE: Final[int] = 64 * 1024
 XAR_DISTRIBUTION: Final[str] = "Distribution"
+
+# A zip's end record, after a comment of at most 64 KiB, and the zip64 records before it.
+ZIP_END_MAGIC: Final[bytes] = b"PK\x05\x06"
+ZIP64_END_MAGIC: Final[bytes] = b"PK\x06\x06"
+ZIP64_LOCATOR_MAGIC: Final[bytes] = b"PK\x06\x07"
+ZIP_ENTRY_MAGIC: Final[bytes] = b"PK\x01\x02"
+_ZIP_END: Final = struct.Struct("<4s4H2IH")
+_ZIP64_END: Final = struct.Struct("<4sQ2H2I4Q")
+_ZIP64_LOCATOR_SIZE: Final[int] = 20
+_ZIP_ENTRY: Final = struct.Struct("<4s6H3I5H2I")
+_ZIP_TAIL_SIZE: Final[int] = (
+    _ZIP64_END.size + _ZIP64_LOCATOR_SIZE + _ZIP_END.size + 0xFFFF
+)
+_ZIP_UTF8_FLAG: Final[int] = 0x800
+# A game of 100,000 files has a file list of a few MB.
+_MAX_ZIP_DIRECTORY_SIZE: Final[int] = 16 * 1024 * 1024
 
 # Inno Setup 5.1.5 and later keep the offset table in this RCDATA resource.
 INNO_OFFSET_TABLE_RESOURCE: Final[int] = 11111
@@ -165,6 +180,29 @@ def read_xar_distribution(path: Path) -> XarDistribution | None:
     )
 
 
+def _zip_directory(fh: BinaryIO) -> bytes:
+    size = fh.seek(0, 2)
+    tail_size = min(size, _ZIP_TAIL_SIZE)
+    tail = read_exact(fh, size - tail_size, tail_size)
+    end = tail.rfind(ZIP_END_MAGIC)
+    if end < 0 or end + _ZIP_END.size > len(tail):
+        raise MalformedFileError("no zip end record")
+    *_, directory_size, _, _ = _ZIP_END.unpack_from(tail, end)
+    directory_end = end
+    locator = end - _ZIP64_LOCATOR_SIZE
+    if locator >= 0 and tail[locator : locator + 4] == ZIP64_LOCATOR_MAGIC:
+        end64 = tail.rfind(ZIP64_END_MAGIC, 0, locator)
+        if end64 < 0 or end64 + _ZIP64_END.size > locator:
+            raise MalformedFileError("no zip64 end record")
+        directory_size = _ZIP64_END.unpack_from(tail, end64)[8]
+        directory_end = end64
+    # The file list sits just before the end records, wherever the zip starts.
+    start = size - tail_size + directory_end - directory_size
+    if start < 0 or directory_size > _MAX_ZIP_DIRECTORY_SIZE:
+        raise MalformedFileError("bad file list size")
+    return read_exact(fh, start, directory_size)
+
+
 def read_zip_member_names(path: Path) -> list[str]:
     """The file names in a zip archive, or one appended to a script or program.
 
@@ -176,10 +214,25 @@ def read_zip_member_names(path: Path) -> list[str]:
         readable zip file list.
     """
     try:
-        with zipfile.ZipFile(path) as archive:
-            return archive.namelist()
-    except (zipfile.BadZipFile, OSError):
+        with path.open("rb") as fh:
+            directory = _zip_directory(fh)
+    except (MalformedFileError, struct.error, OSError):
         return []
+
+    names: list[str] = []
+    offset = 0
+    while offset + _ZIP_ENTRY.size <= len(directory):
+        entry = _ZIP_ENTRY.unpack_from(directory, offset)
+        if entry[0] != ZIP_ENTRY_MAGIC:
+            break
+        flags, name_size, extra_size, comment_size = entry[3], *entry[10:13]
+        start = offset + _ZIP_ENTRY.size
+        raw_name = directory[start : start + name_size]
+        names.append(
+            raw_name.decode("utf-8" if flags & _ZIP_UTF8_FLAG else "cp437", "replace")
+        )
+        offset = start + name_size + extra_size + comment_size
+    return names
 
 
 def _inno_header_offset(path: Path) -> int:
