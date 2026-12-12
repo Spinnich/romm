@@ -18,7 +18,7 @@ from utils.roms_columns import (
     ensure_roms_columns,
     gog_fed_columns,
     rebuild_generated_columns,
-    steam_fed_columns,
+    store_fed_columns,
 )
 
 # revision identifiers, used by Alembic.
@@ -191,7 +191,7 @@ def downgrade() -> None:
         rebuild_generated_columns(
             conn,
             add=[
-                *steam_fed_columns(pg, with_steam=True, with_gog=False),
+                *store_fed_columns(pg, with_steam=True, with_gog=False),
                 *gog_fed_columns(pg, with_gog=False),
             ],
             drop=[],

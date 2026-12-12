@@ -54,15 +54,15 @@ from utils.roms_columns import (
     GOG_METADATA_COLUMN,
     GOG_ONLY_FED_COLUMNS,
     ROMS_METADATA_VIEW_COLUMNS,
-    STEAM_FED_COLUMNS,
     STEAM_METADATA_COLUMN,
+    STORE_FED_COLUMNS,
     drop_roms_columns,
     ensure_roms_columns,
     gog_fed_columns,
     has_server_default,
     provider_fed_columns,
     rebuild_generated_columns,
-    steam_fed_columns,
+    store_fed_columns,
 )
 
 # `compare_metadata` yields flat tuples for schema-level diffs, and a list of
@@ -1376,7 +1376,7 @@ def test_the_roms_columns_helper_redefines_a_column_that_predates_steam():
         before = _schema_of(connection, "roms")
         genres = next(
             column
-            for column in steam_fed_columns(pg, with_steam=False)
+            for column in store_fed_columns(pg, with_steam=False)
             if column.name == "generated_genres"
         )
         rebuild_generated_columns(
@@ -1396,7 +1396,7 @@ def test_the_roms_columns_helper_redefines_a_column_that_predates_steam():
         assert _schema_of(connection, "roms") == before
         assert len(alters) == 1
         expressions = _generation_expressions(connection)
-        for column in STEAM_FED_COLUMNS:
+        for column in STORE_FED_COLUMNS:
             assert STEAM_METADATA_COLUMN in expressions[column]
         assert sa.inspect(connection).has_table("roms_metadata")
 
@@ -1409,7 +1409,7 @@ def test_the_roms_columns_helper_redefines_a_column_that_predates_gog():
         rebuild_generated_columns(
             connection,
             add=[
-                *steam_fed_columns(pg, with_steam=True, with_gog=False),
+                *store_fed_columns(pg, with_steam=True, with_gog=False),
                 *gog_fed_columns(pg, with_gog=False),
             ],
             drop=[],

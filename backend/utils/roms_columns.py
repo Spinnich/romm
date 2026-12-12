@@ -66,7 +66,7 @@ GOG_METADATA_COLUMN = "gog_metadata"
 
 # Provider precedence per array column, as 0098 and 0112 left it; 0123
 # appended Steam at the lowest precedence, and 0169 GOG after it.
-STEAM_FED_ARRAY_SOURCES: dict[str, list[str]] = {
+STORE_FED_ARRAY_SOURCES: dict[str, list[str]] = {
     "generated_genres": [
         "manual_metadata",
         "igdb_metadata",
@@ -206,13 +206,13 @@ INDEXED_GENERATED_COLUMNS = [
 
 # The columns 0123 redefined to read Steam, which 0169 extended with GOG. A
 # table still carrying an older expression is rebuilt at the current one.
-STEAM_FED_COLUMNS = [*STEAM_FED_ARRAY_SOURCES, *INDEXED_GENERATED_COLUMNS]
+STORE_FED_COLUMNS = [*STORE_FED_ARRAY_SOURCES, *INDEXED_GENERATED_COLUMNS]
 # The 0098 columns that 0169 redefined to read GOG, which Steam does not feed.
 GOG_ONLY_FED_COLUMNS = ["generated_franchises", "generated_age_ratings"]
 
-# 0112 added the other two Steam-fed columns; these predate 5.3.0, so this
+# 0112 added the other two store-fed columns; these predate 5.3.0, so this
 # module redefines them but never adds or drops them.
-INHERITED_COLUMNS = frozenset(STEAM_FED_COLUMNS + GOG_ONLY_FED_COLUMNS) - {
+INHERITED_COLUMNS = frozenset(STORE_FED_COLUMNS + GOG_ONLY_FED_COLUMNS) - {
     "generated_publishers",
     "generated_developers",
 }
@@ -546,7 +546,7 @@ def _average_expr(ratings: list[str]) -> str:
     )
 
 
-def steam_fed_columns(
+def store_fed_columns(
     pg: bool, *, with_steam: bool, with_gog: bool | None = None
 ) -> list[GeneratedColumn]:
     """The columns 0123 redefined, with or without Steam and GOG in their chains.
@@ -561,7 +561,7 @@ def steam_fed_columns(
     late_sources += [GOG_METADATA_COLUMN] if with_gog else []
     array_expr = _postgres_array_expr if pg else _maria_array_expr
     columns = []
-    for name, sources in STEAM_FED_ARRAY_SOURCES.items():
+    for name, sources in STORE_FED_ARRAY_SOURCES.items():
         key = name[len("generated_") :]
         columns.append(
             GeneratedColumn(
@@ -612,7 +612,7 @@ def gog_fed_columns(pg: bool, *, with_gog: bool) -> list[GeneratedColumn]:
 def provider_fed_columns(pg: bool, *, current: bool) -> list[GeneratedColumn]:
     """Every column Steam or GOG feeds, reading both when `current` is true."""
     return [
-        *steam_fed_columns(pg, with_steam=current),
+        *store_fed_columns(pg, with_steam=current),
         *gog_fed_columns(pg, with_gog=current),
     ]
 
