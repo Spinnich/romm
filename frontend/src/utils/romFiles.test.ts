@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RomFileSchema } from "@/__generated__";
 import { FRONTEND_RESOURCES_PATH } from "@/utils";
 import {
+  documentViewerKind,
   romFileUrl,
   versionedResourceUrl,
   versionedRomFileUrl,
@@ -15,6 +16,7 @@ const file: RomFileSchema = {
   file_size_bytes: 10,
   full_path: "platform/roms/game/screenshots/title screen #1.png",
   is_top_level: false,
+  missing_from_fs: false,
   created_at: "2024-01-01T00:00:00Z",
   updated_at: "2024-02-03T04:05:06+00:00",
   last_modified: "2024-01-01T00:00:00Z",
@@ -55,5 +57,17 @@ describe("versionedResourceUrl", () => {
     ).toBe(
       `${FRONTEND_RESOURCES_PATH}/roms/1/2/logo/logo.png?v=2024-02-03T04%3A05%3A06`,
     );
+  });
+});
+
+describe("documentViewerKind", () => {
+  it("picks the viewer by extension, ignoring case", () => {
+    expect(documentViewerKind("issue.cbz")).toBe("comic");
+    expect(documentViewerKind("Issue.CBR")).toBe("comic");
+    expect(documentViewerKind("roms/1/manual/1.cbz")).toBe("comic");
+    expect(documentViewerKind("guide.MD")).toBe("md");
+    expect(documentViewerKind("guide.htm")).toBe("text");
+    expect(documentViewerKind("manual.pdf")).toBe("pdf");
+    expect(documentViewerKind("cbz")).toBe("pdf");
   });
 });

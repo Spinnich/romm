@@ -3,6 +3,7 @@
 import io
 import struct
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
@@ -11,13 +12,16 @@ from tests._zipfile_shim import reload_zipfile
 from tests.sigil_cards import (
     PS1_BLOCK,
     SATURN_BLOCK,
+    SATURN_CART,
+    SATURN_CART_BLOCK,
     SATURN_DATA,
     SATURN_DATA_OFFSET,
     ps1_card,
     saturn_volume,
+    xbox_drive,
 )
 
-from adapters.services.sigil import SigilGame
+from adapters.services.sigil import SigilGame, SigilService
 from adapters.services.sigil_restore import (
     ContainerMismatch,
     RefusalCode,
@@ -29,6 +33,9 @@ from adapters.services.sigil_restore import (
     restore_layouts,
     restore_per_game,
 )
+from models.platform import Platform
+from models.rom import Rom
+from utils.platform_slugs import UniversalPlatformSlug as UPS
 
 SEGACD_BLOCK = 64
 SEGACD_VOLUME = 0x2000
@@ -212,6 +219,25 @@ def target(core: str, content_path: str, **options: str) -> RestoreTarget:
     )
 
 
+def rom_game(
+    binding: ModuleType, slug: str, title_id: str = "", save_id: str = ""
+) -> SigilGame:
+    """A ROM on RomM's `slug` read back through its platform map, so a slug sigil
+    doesn't take for that platform fails the test restoring it."""
+    rom = Rom(
+        id=1,
+        fs_name="Game",
+        fs_path=f"{slug}/roms",
+        title_id=title_id or None,
+        save_target=save_id or None,
+        platform=Platform(name=slug, slug=slug, fs_slug=slug),
+    )
+    game = SigilService.stored_game(rom, [])
+    assert game is not None
+    assert isinstance(game.result, binding.SigilResult)
+    return game
+
+
 @pytest.mark.asyncio
 async def test_a_per_game_ps1_card_is_built_from_nothing(binding, tmp_path: Path):
     game = cross(binding)
@@ -235,6 +261,22 @@ async def test_a_per_game_ps1_card_is_built_from_nothing(binding, tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_a_ds_save_restores_in_each_cores_form(binding):
+    """DeSmuME keeps the save then a 122-byte footer, melonDS the save alone."""
+    game = rom_game(binding, UPS.NDS)
+    save = bytes(range(256)) * 32
+
+    desmume = await restore_per_game(save, game, target("desmume", "Game.nds"))
+    melonds = await restore_per_game(save, game, target("melonds", "Game.nds"))
+
+    assert list(desmume) == ["Game.dsv"]
+    assert len(desmume["Game.dsv"]) == len(save) + 122
+    assert desmume["Game.dsv"][: len(save)] == save
+    assert desmume["Game.dsv"][-16:] == b"|-DESMUME SAVE-|"
+    assert melonds == {"Game.sav": save}
+
+
+@pytest.mark.asyncio
 async def test_a_shared_card_target_names_the_container(binding, tmp_path: Path):
     game = cross(binding)
     unit = collected(
@@ -254,6 +296,23 @@ async def test_a_shared_card_target_names_the_container(binding, tmp_path: Path)
         )
 
     assert excinfo.value.container_path == "pcsx-card1.mcd"
+
+
+@pytest.mark.asyncio
+async def test_a_gba_save_restores_at_each_cores_size(binding):
+    """gpSP keeps 128 KiB and VBA Next 136 KiB for every chip; mGBA keeps the chip."""
+    game = rom_game(binding, UPS.GBA)
+    sram = bytes(range(256)) * 128
+
+    gpsp = await restore_per_game(sram, game, target("gpsp", "Game.gba"))
+    vba_next = await restore_per_game(sram, game, target("vba_next", "Game.gba"))
+    mgba = await restore_per_game(sram, game, target("mgba", "Game.gba"))
+
+    assert gpsp == {"Game.srm": sram + b"\xff" * (128 * 1024 - len(sram))}
+    assert list(vba_next) == ["Game.srm"]
+    assert len(vba_next["Game.srm"]) == 136 * 1024
+    assert vba_next["Game.srm"][: len(sram)] == sram
+    assert mgba == {"Game.srm": sram}
 
 
 @pytest.mark.asyncio
@@ -290,6 +349,155 @@ async def test_a_ps1_shared_card_merge_keeps_another_games_save(
     }
 
 
+def halo_game(binding: ModuleType) -> SigilGame:
+    return rom_game(binding, UPS.XBOX, "MS-004", "4D530004")
+
+
+def xbox_unit(save_id: str, files: dict[str, bytes]) -> bytes:
+    """A game's save folders zipped as they sit on the drive's E:."""
+    reload_zipfile()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+        for name, data in files.items():
+            archive.writestr(f"UDATA/{save_id.lower()}/{name}", data)
+    return out.getvalue()
+
+
+def xbox_saves(
+    binding: ModuleType, game: SigilGame, image: bytes, tmp_path: Path
+) -> dict[str, bytes]:
+    """The game's files on a drive image, as sigil collects them off it."""
+    unit = collected(
+        binding,
+        game,
+        "xemu",
+        "Game.iso",
+        {"xbox_hdd.qcow2": image},
+        tmp_path / f"read-{game.result.save_id}",
+        options={"hdd_path": "xbox_hdd.qcow2"},
+    )
+    with zipfile.ZipFile(io.BytesIO(unit)) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+@pytest.mark.asyncio
+async def test_an_xbox_save_names_the_drive_image_the_client_must_send(binding):
+    halo = halo_game(binding)
+    unit = xbox_unit("4D530004", {"0A1B2C3D4E5F/blam.sav": b"checkpoint"})
+
+    with pytest.raises(SharedContainerRequired) as excinfo:
+        await restore_per_game(
+            unit, halo, target("xemu", "Halo (USA).iso", hdd_path="/games/my.qcow2")
+        )
+
+    assert excinfo.value.container_path == "my.qcow2"
+
+    with pytest.raises(SharedContainerRequired) as excinfo:
+        await restore_per_game(unit, halo, target("x1box", "Halo (USA).iso"))
+
+    assert excinfo.value.container_path == "hdd.img"
+
+
+@pytest.mark.asyncio
+async def test_an_xbox_save_for_xemu_needs_the_drive_images_path(binding):
+    """xemu has no default drive image, so sigil names the missing setting."""
+    halo = halo_game(binding)
+    unit = xbox_unit("4D530004", {"0A1B2C3D4E5F/blam.sav": b"checkpoint"})
+
+    with pytest.raises(SigilRefusal) as excinfo:
+        await restore_per_game(unit, halo, target("xemu", "Halo (USA).iso"))
+
+    assert excinfo.value.code is RefusalCode.INVALID_ARG
+    assert excinfo.value.problem == "hdd_path"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", ["xemu", "x1box"])
+async def test_companions_on_an_xbox_drive_keep_their_own_refusal(binding, core: str):
+    halo = halo_game(binding)
+    unit = xbox_unit("4D530004", {"0A1B2C3D4E5F/blam.sav": b"checkpoint"})
+
+    with pytest.raises(SigilRefusal) as excinfo:
+        await restore_per_game(
+            unit,
+            halo,
+            target(core, "Halo (USA).iso"),
+            [RestoreCompanion(game_ids=("EM-009",), unit=unit)],
+        )
+
+    assert excinfo.value.code is RefusalCode.INVALID_ARG
+    assert excinfo.value.problem == ""
+    assert "companions" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_an_xbox_drive_merge_changes_only_the_games_saves(
+    binding, tmp_path: Path
+):
+    halo = halo_game(binding)
+    flatout = rom_game(binding, UPS.XBOX, "EM-009", "454D0009")
+    theirs = {"1A3F1B2E4ADD/options.sav": bytes(range(256)) * 200}
+    sent = await merge_into_container(
+        xbox_unit("454D0009", theirs),
+        flatout,
+        target("xemu", "FlatOut (USA).iso"),
+        "xbox_hdd.qcow2",
+        xbox_drive(),
+    )
+    old = {"0A1B2C3D4E5F/blam.sav": b"an older checkpoint", "TitleMeta.xbx": b"Halo"}
+    sent = await merge_into_container(
+        xbox_unit("4D530004", old),
+        halo,
+        target("xemu", "Halo (USA).iso"),
+        "xbox_hdd.qcow2",
+        sent["xbox_hdd.qcow2"],
+    )
+    new = {"0A1B2C3D4E5F/blam.sav": b"checkpoint" * 5000}
+
+    restored = await merge_into_container(
+        xbox_unit("4D530004", new),
+        halo,
+        target("xemu", "Halo (USA).iso"),
+        "xbox_hdd.qcow2",
+        sent["xbox_hdd.qcow2"],
+    )
+
+    assert list(restored) == ["xbox_hdd.qcow2"]
+    image = restored["xbox_hdd.qcow2"]
+    # The client names its image by sending it, whatever it is called.
+    renamed = await merge_into_container(
+        xbox_unit("4D530004", new),
+        halo,
+        target("xemu", "Halo (USA).iso"),
+        "my drive.qcow2",
+        sent["xbox_hdd.qcow2"],
+    )
+    assert renamed == {"my drive.qcow2": image}
+    assert xbox_saves(binding, halo, image, tmp_path) == {
+        f"UDATA/4d530004/{name}": data for name, data in new.items()
+    }
+    assert xbox_saves(binding, flatout, image, tmp_path) == {
+        f"UDATA/454d0009/{name}": data for name, data in theirs.items()
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_is_no_xbox_drive_is_refused_as_damaged(binding):
+    halo = halo_game(binding)
+
+    with pytest.raises(SigilRefusal) as excinfo:
+        await merge_into_container(
+            xbox_unit("4D530004", {"0A1B2C3D4E5F/blam.sav": b"checkpoint"}),
+            halo,
+            target("xemu", "Halo (USA).iso"),
+            "xbox_hdd.qcow2",
+            b"not a drive image",
+        )
+
+    assert excinfo.value.code is RefusalCode.DAMAGED
+    assert excinfo.value.problem == "xbox_hdd.qcow2"
+
+
 @pytest.mark.asyncio
 async def test_a_segacd_volume_merge_replaces_only_the_games_save(
     binding, tmp_path: Path
@@ -315,6 +523,32 @@ async def test_a_segacd_volume_merge_replaces_only_the_games_save(
         "OTHER_GAME1": bytes([0x33]) * SEGACD_BLOCK,
         "LUNAR_SAVE1": bytes([0x11]) * SEGACD_BLOCK,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slug", "core"),
+    [
+        (UPS.GENESIS, "genesis_plus_gx"),
+        (UPS.SEGA32, "genesis_plus_gx"),
+        (UPS.SMS, "picodrive"),
+        (UPS.GAMEGEAR, "picodrive"),
+    ],
+)
+async def test_a_sega_cart_save_restores_in_the_cores_form(
+    binding, slug: str, core: str
+):
+    """genesis_plus_gx saves up to the last byte that isn't 0xFF; picodrive keeps a
+    Master System or Game Gear cart's 32 KiB, padded here with 0xFF."""
+    game = rom_game(binding, slug)
+    ram = bytes(i % 255 for i in range(8 * 1024))
+
+    restored = await restore_per_game(
+        ram + b"\xff" * (8 * 1024), game, target(core, "Game.bin")
+    )
+
+    padding = b"\xff" * (32 * 1024 - len(ram)) if core == "picodrive" else b""
+    assert restored == {"Game.srm": ram + padding}
 
 
 @pytest.mark.asyncio
@@ -412,6 +646,33 @@ async def test_a_shared_saturn_volume_merge_replaces_a_companions_old_save(
 
 
 @pytest.mark.asyncio
+async def test_a_volume_the_core_keeps_no_file_for_is_refused_by_name(
+    binding, tmp_path: Path
+):
+    """A save the core keeps no file for is refused, not asked of the client."""
+    rayman = saturn_game(binding)
+    unit = collected(
+        binding,
+        rayman,
+        "mednafen_saturn",
+        "Rayman (USA) (R2).cue",
+        {
+            "Rayman (USA) (R2).srm": saturn_volume([("RAYMAN_NTS", 0x11)]),
+            "Rayman (USA) (R2).bcr": saturn_volume(
+                [("RAYMAN_CRT", 0x22)], SATURN_CART, SATURN_CART_BLOCK
+            ),
+        },
+        tmp_path,
+    )
+
+    with pytest.raises(SigilRefusal) as excinfo:
+        await restore_per_game(unit, rayman, target("yabause", "Rayman (USA) (R2).cue"))
+
+    assert excinfo.value.code is RefusalCode.NO_TARGET
+    assert excinfo.value.problem == "cart.ram"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("core", "save_id", "written"),
     [
@@ -443,6 +704,49 @@ async def test_a_wii_unit_is_restored_under_its_title_category(
     restored = await restore_per_game(buffer.getvalue(), game, target(core, "Game.rvz"))
 
     assert restored == {written: b"wii save"}
+
+
+def xbox_360_header(title_id: int, name: str, file: str) -> bytes:
+    """A save's header as Xenia Edge writes it: XCONTENT_AGGREGATE_DATA, big-endian
+    (Edge's content_manager.h at 4ad875a)."""
+    header = bytearray(0x148)
+    struct.pack_into(">II", header, 0, 1, 1)
+    display = name.encode("utf-16-be")
+    header[0x008 : 0x008 + len(display)] = display
+    header[0x108 : 0x108 + len(file)] = file.encode("ascii")
+    struct.pack_into(">I", header, 0x140, title_id)
+    return bytes(header)
+
+
+@pytest.mark.asyncio
+async def test_an_xbox_360_save_restores_under_the_profile_asked(binding):
+    """A unit names no XUID, so its saves go under the profile the request picks."""
+    game = rom_game(binding, UPS.XBOX360, "4D530AA4", "4D530AA4")
+    header = xbox_360_header(0x4D530AA4, "Forza Profile", "ForzaProfile")
+    data = bytes(range(256)) * 4
+    reload_zipfile()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("4D530AA4/00000001/ForzaProfile/profile.dat", data)
+        archive.writestr("4D530AA4/Headers/00000001/ForzaProfile.header", header)
+    unit = out.getvalue()
+    edge = RestoreTarget(
+        core="xenia_edge",
+        options={},
+        profile="E030000043414231",
+        content_path="Forza Horizon 2.iso",
+    )
+
+    restored = await restore_per_game(unit, game, edge)
+
+    saves = "content/E030000043414231/4D530AA4"
+    assert restored == {
+        f"{saves}/00000001/ForzaProfile/profile.dat": data,
+        f"{saves}/Headers/00000001/ForzaProfile.header": header,
+    }
+    with pytest.raises(SigilRefusal) as excinfo:
+        await restore_per_game(unit, game, replace(edge, profile=None))
+    assert excinfo.value.code is RefusalCode.NO_TARGET
 
 
 def test_layouts_name_the_region_option(binding):
@@ -490,9 +794,7 @@ async def test_a_gb_clock_is_written_in_the_cores_format(
 
 
 @pytest.mark.asyncio
-async def test_companions_on_a_cartridge_are_refused_naming_both_cases(
-    binding, tmp_path: Path
-):
+async def test_companions_on_a_cartridge_are_refused(binding, tmp_path: Path):
     game = gb_clock_game(binding)
     unit = collected(
         binding,
@@ -512,8 +814,7 @@ async def test_companions_on_a_cartridge_are_refused_naming_both_cases(
         )
 
     assert excinfo.value.code is RefusalCode.INVALID_ARG
-    assert "profiles" in str(excinfo.value)
-    assert "cartridges" in str(excinfo.value)
+    assert "memory cards and volumes" in str(excinfo.value)
 
 
 def test_a_zip_unit_lists_each_volume(binding, tmp_path: Path):

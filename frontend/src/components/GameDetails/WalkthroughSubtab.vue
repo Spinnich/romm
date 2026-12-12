@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // WalkthroughSubtab: the Media tab's Walkthrough panel. Surfaces
 // walkthrough-category files (uploaded, or fetched from a GameFAQs guide URL),
-// picking the viewer (PDF / Markdown / Text) by extension. Mirrors
-// ManualSubtab's chrome, plus an "add from GameFAQs URL" affordance.
+// picking the viewer by extension. A comic book archive is only offered for
+// download. Mirrors ManualSubtab's chrome, plus an "add from GameFAQs URL"
+// affordance.
 import axios from "axios";
 import { computed, defineAsyncComponent, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -14,10 +15,15 @@ import {
 } from "@/composables/useRomFileUpload";
 import { useRomSync } from "@/composables/useRomSync";
 import { useSnackbar } from "@/composables/useSnackbar";
-import { RBtn, RDropzone, RSelect, RTextField } from "@/lib";
+import { RButton, RDropzone, RSelect, RTextField } from "@/lib";
 import romApi from "@/services/api/rom";
 import type { DetailedRom } from "@/stores/roms";
-import { versionedRomFileUrl } from "@/utils/romFiles";
+import {
+  type DocumentViewerKind,
+  documentViewerKind,
+  versionedRomFileUrl,
+} from "@/utils/romFiles";
+import ComicArchivePanel from "./ComicArchivePanel.vue";
 
 const PdfViewer = defineAsyncComponent(
   () => import("@/components/GameDetails/PdfViewer.vue"),
@@ -38,13 +44,13 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-type ViewerKind = "pdf" | "md" | "text";
 type WalkthroughEntry = {
   id: string;
   fileId: number;
+  fileName: string;
   label: string;
   url: string;
-  kind: ViewerKind;
+  kind: DocumentViewerKind;
 };
 
 const props = defineProps<{
@@ -66,12 +72,6 @@ const { t } = useI18n();
 // the sibling manual routes.
 const canEdit = useCan("rom.edit");
 
-function kindFor(name: string): ViewerKind {
-  if (/\.md$/i.test(name)) return "md";
-  if (/\.(txt|html?|htm)$/i.test(name)) return "text";
-  return "pdf";
-}
-
 const entries = computed<WalkthroughEntry[]>(() => {
   const out: WalkthroughEntry[] = [];
   for (const file of props.rom.files ?? []) {
@@ -79,10 +79,11 @@ const entries = computed<WalkthroughEntry[]>(() => {
     out.push({
       id: `file-${file.id}`,
       fileId: file.id,
-      // Prefer the scraped guide title when present, else the file name.
+      fileName: file.file_name,
+      // Prefer the scraped guide title when present, or else the file name.
       label: file.doc_meta?.title ?? file.file_name.replace(/\.[^.]+$/, ""),
       url: versionedRomFileUrl(file),
-      kind: kindFor(file.file_name),
+      kind: documentViewerKind(file.file_name),
     });
   }
   return out;
@@ -220,7 +221,7 @@ async function requestDelete() {
           hide-details
           @keyup.enter="addFromUrl"
         />
-        <RBtn
+        <RButton
           variant="outlined"
           size="small"
           prepend-icon="mdi-link-variant"
@@ -229,7 +230,7 @@ async function requestDelete() {
           @click="addFromUrl"
         >
           {{ t("rom.add-walkthrough-from-url") }}
-        </RBtn>
+        </RButton>
       </div>
     </header>
 
@@ -240,7 +241,7 @@ async function requestDelete() {
       :hint="t('common.dropzone-hint')"
       :active-title="t('common.dropzone-drag-over')"
       :input-label="t('rom.upload-walkthrough')"
-      accept="application/pdf,.md,.txt,.html,.htm"
+      accept="application/pdf,.md,.txt,.html,.htm,.cbz,.cbr"
       multiple
       @files="handleFiles"
     />
@@ -253,7 +254,7 @@ async function requestDelete() {
       :disabled="!canEdit"
       :release-label="t('common.dropzone-drag-over')"
       :input-label="t('rom.upload-walkthrough')"
-      accept="application/pdf,.md,.txt,.html,.htm"
+      accept="application/pdf,.md,.txt,.html,.htm,.cbz,.cbr"
       multiple
       @files="handleFiles"
     >
@@ -264,6 +265,13 @@ async function requestDelete() {
           :url="selected.url"
           :rom-id="rom.id"
           :file-id="selected.fileId"
+          :deletable="canEdit"
+          @delete="requestDelete"
+        />
+        <ComicArchivePanel
+          v-else-if="selected.kind === 'comic'"
+          :url="selected.url"
+          :file-name="selected.fileName"
           :deletable="canEdit"
           @delete="requestDelete"
         />
@@ -289,7 +297,7 @@ async function requestDelete() {
     </RDropzone>
 
     <div v-if="canUpload && !hideUpload">
-      <RBtn
+      <RButton
         block
         variant="outlined"
         size="small"
@@ -297,7 +305,7 @@ async function requestDelete() {
         @click="openUpload"
       >
         {{ t("common.upload") }}
-      </RBtn>
+      </RButton>
     </div>
   </div>
 </template>
