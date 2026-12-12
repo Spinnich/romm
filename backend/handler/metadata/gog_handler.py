@@ -41,6 +41,7 @@ GOG_SEARCH_RESULT_LIMIT: Final[int] = 15
 
 # How many of a product's DLCs are fetched, one request each.
 GOG_DLC_LIMIT: Final[int] = 20
+GOG_DLC_PRODUCT_TYPE: Final[str] = "DLC"
 _PRODUCT_ID_IN_URL: Final = re.compile(r"/games/(\d+)")
 GOG_GAMESDB_PLATFORM: Final[str] = "gog"
 
@@ -74,7 +75,6 @@ GOG_INNO_SETUP_ID: Final = re.compile(
     + rb")((?:\d\0?){1,20})(?!\0?\d)",
     re.IGNORECASE,
 )
-GOG_DLC_PRODUCT_TYPE: Final[str] = "DLC"
 
 # Offline installers: setup_<slug>_<version>.exe, [gog_]<slug>_<version>.sh and
 # <slug>_<lang>_<version>.pkg, dlc_ before a DLC's; split parts and patch_ files don't.
@@ -793,7 +793,7 @@ class GogHandler(MetadataHandler):
             _ROMAN_NUMERALS.get(word, word) for word in self._title_key(title).split()
         )
 
-    def _edition_title(self, title: str) -> str:
+    def _edition_key(self, title: str) -> str:
         """A loose title key with its trailing edition words removed."""
         title = self._loose_key(title)
         while (stripped := _EDITION_SUFFIX.sub("", title)) != title:
@@ -827,9 +827,9 @@ class GogHandler(MetadataHandler):
             if self._loose_key(product["title"]) == loose_key:
                 return product
 
-        edition_title = self._edition_title(title)
+        edition_key = self._edition_key(title)
         for product in products:
-            if self._edition_title(product["title"]) == edition_title:
+            if self._edition_key(product["title"]) == edition_key:
                 return product
 
         # Older installers drop the subtitle or series ("Demon Stone" for "Forgotten
