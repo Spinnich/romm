@@ -122,7 +122,7 @@ const coreLabel = computed(() => {
   return emulator ? `${core} (${emulator})` : core;
 });
 
-/** The stored name carries the server's datetime tag; devices receive it without. */
+/** Devices receive the file name without the server's datetime tag, so the row shows it that way. */
 function fileRow(
   file: Pick<SaveSchema, "file_name" | "file_size_bytes">,
 ): DetailRow {
