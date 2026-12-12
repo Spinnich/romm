@@ -21,47 +21,47 @@ HIGH_BIT: Final[int] = 0x80000000
 _MAX_VERSION_BLOCK_SIZE: Final[int] = 64 * 1024
 
 
-class _MalformedPE(Exception):
+class MalformedFileError(Exception):
     pass
 
 
-def _read(fh: BinaryIO, offset: int, size: int) -> bytes:
+def read_exact(fh: BinaryIO, offset: int, size: int) -> bytes:
     fh.seek(offset)
     data = fh.read(size)
     if len(data) != size:
-        raise _MalformedPE("truncated file")
+        raise MalformedFileError("truncated file")
     return data
 
 
 def _resource_section(fh: BinaryIO) -> tuple[int, int, int]:
     """The resource directory's RVA, plus the RVA and file offset of the section
     holding it, so RVAs inside the directory map to file offsets."""
-    if _read(fh, 0, 2) != b"MZ":
-        raise _MalformedPE("no DOS header")
-    (pe_offset,) = struct.unpack("<I", _read(fh, 0x3C, 4))
-    if _read(fh, pe_offset, 4) != b"PE\0\0":
-        raise _MalformedPE("no PE signature")
+    if read_exact(fh, 0, 2) != b"MZ":
+        raise MalformedFileError("no DOS header")
+    (pe_offset,) = struct.unpack("<I", read_exact(fh, 0x3C, 4))
+    if read_exact(fh, pe_offset, 4) != b"PE\0\0":
+        raise MalformedFileError("no PE signature")
 
     coff = pe_offset + 4
-    section_count, optional_size = struct.unpack("<H12xH", _read(fh, coff + 2, 16))
+    section_count, optional_size = struct.unpack("<H12xH", read_exact(fh, coff + 2, 16))
     optional = coff + 20
-    (magic,) = struct.unpack("<H", _read(fh, optional, 2))
+    (magic,) = struct.unpack("<H", read_exact(fh, optional, 2))
     rva_count_offset = RVA_COUNT_OFFSETS.get(magic)
     if rva_count_offset is None:
-        raise _MalformedPE("unknown optional header")
+        raise MalformedFileError("unknown optional header")
 
-    (rva_count,) = struct.unpack("<I", _read(fh, optional + rva_count_offset, 4))
+    (rva_count,) = struct.unpack("<I", read_exact(fh, optional + rva_count_offset, 4))
     if rva_count <= RESOURCE_DIRECTORY_INDEX:
-        raise _MalformedPE("no resource directory")
+        raise MalformedFileError("no resource directory")
     directory = optional + rva_count_offset + 4 + 8 * RESOURCE_DIRECTORY_INDEX
-    resource_rva, resource_size = struct.unpack("<II", _read(fh, directory, 8))
+    resource_rva, resource_size = struct.unpack("<II", read_exact(fh, directory, 8))
     if not resource_rva or not resource_size:
-        raise _MalformedPE("no resources")
+        raise MalformedFileError("no resources")
 
     sections = optional + optional_size
     for index in range(min(section_count, _MAX_SECTIONS)):
         virtual_size, virtual_address, raw_size, raw_offset = struct.unpack(
-            "<IIII", _read(fh, sections + 40 * index + 8, 16)
+            "<IIII", read_exact(fh, sections + 40 * index + 8, 16)
         )
         if (
             virtual_address
@@ -70,7 +70,7 @@ def _resource_section(fh: BinaryIO) -> tuple[int, int, int]:
         ):
             return resource_rva, virtual_address, raw_offset
 
-    raise _MalformedPE("resource directory outside every section")
+    raise MalformedFileError("resource directory outside every section")
 
 
 def _resource_data(
@@ -86,26 +86,26 @@ def _resource_data(
 
     def first_entry(directory: int, wanted_id: int | None = None) -> int:
         """The offset field of a directory's first entry, or its entry for an ID."""
-        named, ids = struct.unpack("<HH", _read(fh, root + directory + 12, 4))
-        entries = _read(fh, root + directory + 16, 8 * (named + ids))
+        named, ids = struct.unpack("<HH", read_exact(fh, root + directory + 12, 4))
+        entries = read_exact(fh, root + directory + 16, 8 * (named + ids))
         for name, target in struct.iter_unpack("<II", entries):
             if wanted_id is None or (not name & HIGH_BIT and name == wanted_id):
                 return int(target)
-        raise _MalformedPE("no such resource")
+        raise MalformedFileError("no such resource")
 
     # Type, then name, then language: the first two levels point at directories.
     entry = first_entry(0, resource_type)
     for wanted_id in (resource_name, None):
         if not entry & HIGH_BIT:
-            raise _MalformedPE("resource tree too shallow")
+            raise MalformedFileError("resource tree too shallow")
         entry = first_entry(entry & ~HIGH_BIT, wanted_id)
     if entry & HIGH_BIT:
-        raise _MalformedPE("resource tree too deep")
+        raise MalformedFileError("resource tree too deep")
 
-    data_rva, data_size = struct.unpack("<II", _read(fh, root + entry, 8))
+    data_rva, data_size = struct.unpack("<II", read_exact(fh, root + entry, 8))
     if data_size > max_size:
-        raise _MalformedPE("resource too large")
-    return _read(fh, offset_of(data_rva), data_size)
+        raise MalformedFileError("resource too large")
+    return read_exact(fh, offset_of(data_rva), data_size)
 
 
 def read_resource(
@@ -126,7 +126,7 @@ def read_resource(
     try:
         with path.open("rb") as fh:
             return _resource_data(fh, resource_type, resource_name, max_size)
-    except (_MalformedPE, struct.error, OSError):
+    except (MalformedFileError, struct.error, OSError):
         return None
 
 
@@ -140,7 +140,7 @@ def _node(block: bytes, start: int) -> tuple[str, int, int, int]:
     length, value_length, _ = struct.unpack_from("<HHH", block, start)
     end = start + length
     if length < 6 or end > len(block):
-        raise _MalformedPE("version node overruns its block")
+        raise MalformedFileError("version node overruns its block")
 
     key_start = start + 6
     key_end = key_start
@@ -176,7 +176,7 @@ def _string_value(block: bytes, start: int, end: int) -> str:
 def _parse_strings(block: bytes) -> dict[str, str]:
     key, value_start, fixed_info_length, end = _node(block, 0)
     if key != "VS_VERSION_INFO":
-        raise _MalformedPE("not a version resource")
+        raise MalformedFileError("not a version resource")
 
     strings: dict[str, str] = {}
     for info in _children(block, value_start + fixed_info_length, end):
@@ -206,5 +206,5 @@ def read_version_strings(path: Path) -> dict[str, str]:
         with path.open("rb") as fh:
             block = _resource_data(fh, RT_VERSION, None, _MAX_VERSION_BLOCK_SIZE)
         return _parse_strings(block)
-    except (_MalformedPE, struct.error, OSError):
+    except (MalformedFileError, struct.error, OSError):
         return {}

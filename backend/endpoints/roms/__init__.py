@@ -2477,11 +2477,11 @@ async def update_rom(
     # A changed or cleared match changes which provider supplies shared media.
     rematched = False
     pending_media: dict[str, dict[str, Any] | None] = {}
-    for id_key, column in (
-        ("ss_id", "ss_metadata"),
-        ("launchbox_id", "launchbox_metadata"),
-        ("gog_id", "gog_metadata"),
-    ):
+    for column, source, _ in MEDIA_PROVIDERS:
+        id_key = RESCAN_RULES[MetadataSource(source)].id_field
+        # A gamelist match can't be edited.
+        if id_key not in cleaned_data:
+            continue
         if _match_changed(rom, cleaned_data, id_key):
             rematched = True
             pending_media[column] = cleaned_data.get(column)

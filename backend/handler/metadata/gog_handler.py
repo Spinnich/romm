@@ -18,6 +18,7 @@ from logger.logger import log
 from models.rom import Rom, RomFile
 from utils.datetime import parse_utc_timestamp
 from utils.html_text import html_to_text
+from utils.platform_slugs import PC_PLATFORMS
 
 from .base_handler import (
     BaseRom,
@@ -79,7 +80,6 @@ GOG_DLC_PRODUCT_TYPE: Final[str] = "DLC"
 # <slug>_<lang>_<version>.pkg, dlc_ before a DLC's; split parts and patch_ files don't.
 GOG_WINDOWS_INSTALLER_REGEX: Final = re.compile(r"^setup_(.+)\.exe$", re.IGNORECASE)
 GOG_LINUX_INSTALLER_REGEX: Final = re.compile(r"^(?:gog_)?(.+)\.sh$", re.IGNORECASE)
-GOG_LEGACY_LINUX_INSTALLER_REGEX: Final = re.compile(r"^gog_.+\.sh$", re.IGNORECASE)
 GOG_MACOS_INSTALLER_REGEX: Final = re.compile(r"^(dlc_)?(.+)\.pkg$", re.IGNORECASE)
 # Older macOS builds are disk images named <slug>_<four-part version>.dmg, with no
 # title or GOG marker outside their compressed filesystem, so the name is trusted.
@@ -541,7 +541,7 @@ class GogHandler(MetadataHandler):
             return GogRom(gog_id=None)
 
         gog_rom = self._build_rom(game, release)
-        metadata = gog_rom.setdefault("gog_metadata", GogMetadata())
+        metadata = gog_rom["gog_metadata"]
         # A candidate's DLCs never reach the match picker, and cost a request each.
         dlcs = await self._dlcs(game, release) if rom else []
         if dlcs:
@@ -561,16 +561,12 @@ class GogHandler(MetadataHandler):
         ]
         # gamesdb also lists retired products, so the store's list leads.
         refs = release.get("dlcs") if release else None
-        content_ids = (
-            {
+        if refs is not None:
+            content_ids = {
                 ref["external_id"]
                 for ref in refs
                 if ref["platform_id"] == GOG_GAMESDB_PLATFORM
             }
-            if refs is not None
-            else None
-        )
-        if content_ids is not None:
             dlc_ids = [dlc_id for dlc_id in dlc_ids if str(dlc_id) in content_ids]
 
         dlcs = await asyncio.gather(
@@ -588,13 +584,15 @@ class GogHandler(MetadataHandler):
             # Without gamesdb, the installable flag is the best goodies filter,
             # though it also drops DLC that ships inside the base game's updates.
             and (
-                content_ids is not None
+                refs is not None
                 or dlc["_embedded"]["product"].get("isInstallable") is not False
             )
         ]
 
-    async def get_matched_rom_by_id(self, gog_id: int) -> GogRom:
-        """Manual match by GOG product ID."""
+    async def get_matched_rom_by_id(self, gog_id: int, platform_slug: str) -> GogRom:
+        """Manual match by GOG product ID, skipped for non-PC platforms."""
+        if platform_slug not in PC_PLATFORMS:
+            return GogRom(gog_id=None)
         return await self.get_rom_by_id(None, gog_id)
 
     async def _search_products(self, search_term: str) -> list[GogCatalogProduct]:
@@ -604,8 +602,12 @@ class GogHandler(MetadataHandler):
             search_term, limit=GOG_SEARCH_RESULT_LIMIT
         )
 
-    async def get_matched_roms_by_name(self, search_term: str) -> list[GogRom]:
+    async def get_matched_roms_by_name(
+        self, search_term: str, platform_slug: str
+    ) -> list[GogRom]:
         """Manual match candidates from the catalog search, refetched by ID once one is picked."""
+        if platform_slug not in PC_PLATFORMS:
+            return []
         products = await self._search_products(search_term)
         return [
             GogRom(
@@ -673,9 +675,9 @@ class GogHandler(MetadataHandler):
         return top[0][0]
 
     @staticmethod
-    async def _installer_ids(rom_file: RomFile) -> list[int]:
+    async def _installer_ids(rom_file: RomFile) -> list[int] | None:
         """The product IDs a Windows or Linux installer names in its file list,
-        or in an older Windows build, its registry key."""
+        or in an older Windows build, its registry key; None for other installers."""
         from handler.filesystem import fs_rom_handler
 
         name = rom_file.file_name
@@ -697,16 +699,12 @@ class GogHandler(MetadataHandler):
                     if (match := GOG_INSTALLER_ID_FILE.search(member))
                 }
             )
-        return []
+        return None
 
     async def _installer_product_id(self, installers: Sequence[RomFile]) -> int | None:
         """The product the installers' file lists name, preferring a game to its DLC."""
-        listed = [
-            await self._installer_ids(rom_file)
-            for rom_file in installers
-            if GOG_WINDOWS_INSTALLER_REGEX.match(rom_file.file_name)
-            or GOG_LINUX_INSTALLER_REGEX.match(rom_file.file_name)
-        ]
+        found_ids = await asyncio.gather(*map(self._installer_ids, installers))
+        listed = [found for found in found_ids if found is not None]
         ids = sorted({gog_id for found in listed for gog_id in found})
         # An installer that lists no ID may be the game's, so a lone ID may be a DLC.
         if len(ids) == 1 and all(listed):
@@ -770,7 +768,7 @@ class GogHandler(MetadataHandler):
             if label and label.endswith(GOG_LINUX_LABEL_SUFFIX):
                 return _clean_title(label.removesuffix(GOG_LINUX_LABEL_SUFFIX))
             # The gog_ prefix alone marks the older installers as GOG's.
-            return "" if GOG_LEGACY_LINUX_INSTALLER_REGEX.match(name) else None
+            return "" if name.lower().startswith("gog_") else None
 
         if GOG_MACOS_DISK_IMAGE_REGEX.match(name):
             return ""

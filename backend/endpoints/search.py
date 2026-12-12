@@ -33,11 +33,7 @@ from handler.metadata.sgdb_handler import SGDBRom
 from handler.metadata.ss_handler import SSRom
 from handler.metadata.steam_handler import SteamRom
 from handler.scan.lookups import get_main_platform_igdb_id
-from handler.scan.sources import (
-    RESCAN_RULES,
-    MetadataSource,
-    get_priority_ordered_metadata_sources,
-)
+from handler.scan.sources import MetadataSource, get_priority_ordered_metadata_sources
 from logger.formatter import BLUE, CYAN
 from logger.formatter import highlight as hl
 from logger.logger import log
@@ -183,23 +179,6 @@ async def search_rom(
     steam_matched_roms: list[SteamRom] = []
     gog_matched_roms: list[GogRom] = []
 
-    # GOG sells PC games only, so other platforms skip it as a scan does.
-    gog_supported = RESCAN_RULES[MetadataSource.GOG].platform_supported(rom.platform)
-
-    async def gog_rom_by_id(gog_id: int) -> GogRom | None:
-        return (
-            await meta_gog_handler.get_matched_rom_by_id(gog_id)
-            if gog_supported
-            else None
-        )
-
-    async def gog_roms_by_name() -> list[GogRom]:
-        return (
-            await meta_gog_handler.get_matched_roms_by_name(search_term)
-            if gog_supported
-            else []
-        )
-
     if search_by.lower() == "id":
         try:
             gathered = await asyncio.gather(
@@ -211,7 +190,9 @@ async def search_rom(
                 meta_steam_handler.get_matched_rom_by_id(
                     int(search_term), rom.platform.slug
                 ),
-                gog_rom_by_id(int(search_term)),
+                meta_gog_handler.get_matched_rom_by_id(
+                    int(search_term), rom.platform.slug
+                ),
                 return_exceptions=True,
             )
         except ValueError as exc:
@@ -268,7 +249,9 @@ async def search_rom(
                 meta_steam_handler.get_matched_roms_by_name(
                     search_term, rom.platform.slug
                 ),
-                gog_roms_by_name(),
+                meta_gog_handler.get_matched_roms_by_name(
+                    search_term, rom.platform.slug
+                ),
                 return_exceptions=True,
             ),
             _NAME_SEARCH_PROVIDERS,

@@ -17,7 +17,6 @@ from tests.pe_files import pe_file
 import utils.installer_metadata
 from utils.installer_metadata import (
     MAKESELF_HEADER_SIZE,
-    ZIP_END_MAGIC,
     XarDistribution,
     find_in_inno_setup_header,
     read_makeself_label,
@@ -147,7 +146,7 @@ class TestReadZipMemberNames:
 
     def test_rejects_a_file_list_claiming_a_huge_size(self, tmp_path: Path):
         data = bytearray(makeself_installer("T", GOG_FILES))
-        end = data.rfind(ZIP_END_MAGIC)
+        end = data.rfind(b"PK\x05\x06")
         data[end + 12 : end + 16] = (1 << 30).to_bytes(4, "little")
         path = _write(tmp_path, "game.sh", bytes(data))
 

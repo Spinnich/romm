@@ -15,7 +15,6 @@ from tests.factories import make_platform, make_rom
 from exceptions.endpoint_exceptions import SGDBInvalidAPIKeyException
 from handler.auth.rom_visibility import RomVisibilityFilter
 from handler.metadata.base_handler import CoverResource, CoverResult
-from handler.metadata.gog_handler import GogRom
 from handler.metadata.igdb_handler import IGDBRom
 from handler.metadata.moby_handler import MobyGamesRom
 from handler.metadata.ss_handler import SSRom
@@ -98,11 +97,13 @@ def _search_gog(
 ) -> tuple[AsyncMock, list[dict[str, Any]]]:
     """Search by name with GOG enabled and answering one product."""
     gog_search = AsyncMock(
-        return_value=[GogRom(gog_id=5, name="From GOG", url_cover="https://gog/5.jpg")]
+        return_value=[
+            {"id": "5", "title": "From GOG", "coverVertical": "https://gog/5.jpg"}
+        ]
     )
     with (
         patch("endpoints.search.meta_gog_handler.is_enabled", return_value=True),
-        patch("endpoints.search.meta_gog_handler.get_matched_roms_by_name", gog_search),
+        patch("endpoints.search.meta_gog_handler._search_products", gog_search),
     ):
         response = client.get(
             f"/api/search/roms?rom_id={rom_id}&search_term=Sonic&search_by=name",

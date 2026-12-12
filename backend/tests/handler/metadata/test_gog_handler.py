@@ -890,7 +890,7 @@ async def test_heartbeat_false_when_disabled():
 async def test_get_matched_roms_by_name_lists_candidates():
     handler, service = _handler([DK2_PRODUCT])
 
-    roms = await handler.get_matched_roms_by_name("dungeon keeper")
+    roms = await handler.get_matched_roms_by_name("dungeon keeper", "win")
 
     service.search_products.assert_awaited_once_with(
         "dungeon keeper", limit=GOG_SEARCH_RESULT_LIMIT
@@ -908,14 +908,23 @@ async def test_get_matched_roms_by_name_returns_empty_when_disabled():
     handler, service = _handler([DK2_PRODUCT])
 
     with patch("handler.metadata.gog_handler.GOG_API_ENABLED", False):
-        assert await handler.get_matched_roms_by_name("dungeon keeper") == []
+        assert await handler.get_matched_roms_by_name("dungeon keeper", "win") == []
     service.search_products.assert_not_awaited()
+
+
+async def test_manual_match_skips_non_pc_platforms():
+    handler, service = _handler([DK2_PRODUCT])
+
+    assert await handler.get_matched_roms_by_name("dungeon keeper", "n64") == []
+    assert (await handler.get_matched_rom_by_id(1207658934, "n64"))["gog_id"] is None
+    service.search_products.assert_not_awaited()
+    service.get_game.assert_not_awaited()
 
 
 async def test_get_matched_rom_by_id_returns_the_product():
     handler, _ = _handler()
 
-    rom = await handler.get_matched_rom_by_id(1207658934)
+    rom = await handler.get_matched_rom_by_id(1207658934, "win")
 
     assert rom["gog_id"] == 1207658934
 
@@ -1087,7 +1096,7 @@ async def test_get_rom_by_id_reads_a_release_without_a_game():
 async def test_get_matched_rom_by_id_fetches_no_dlcs():
     handler = _dlc_handler(release=None)
 
-    rom = await handler.get_matched_rom_by_id(1207658934)
+    rom = await handler.get_matched_rom_by_id(1207658934, "win")
 
     assert "dlcs" not in rom.get("gog_metadata", {})
 
@@ -1127,7 +1136,7 @@ async def test_get_matched_rom_by_id_records_no_logo_path():
         "handler.metadata.ss_handler.get_preferred_media_types",
         return_value=[MetadataMediaType.LOGO],
     ):
-        rom = await handler.get_matched_rom_by_id(1207658934)
+        rom = await handler.get_matched_rom_by_id(1207658934, "win")
 
     assert "logo_path" not in rom.get("gog_metadata", {})
 
