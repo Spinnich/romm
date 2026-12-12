@@ -201,6 +201,9 @@ class TestSlugStartsInstaller:
                 "crosscode", "crosscode__a_new_home_enUS_1_4_2_3_", id="pkg DLC"
             ),
             pytest.param("xenonauts", "xenonauts_enUS_extras", id="pkg no version"),
+            pytest.param(
+                "anno", "anno_1404_gold_edition_2.01.5010_(1234)", id="year in title"
+            ),
         ],
     )
     def test_rejects_a_slug_that_names_another_game(self, slug: str, stem: str):

@@ -94,8 +94,9 @@ GOG_LINUX_LABEL_SUFFIX: Final[str] = " (GOG.com)"
 GOG_MACOS_PACKAGE_ID: Final[str] = "com.gog.pkg-installer"
 
 # The token after a slug in an installer name, when it opens the version: a
-# dotted or dashed number (1.4, 2022-01-03) or a build number (401776).
-_VERSION_TOKEN: Final = re.compile(r"^\d+[.\-]\d|^\d{4,}")
+# dotted number (1.4), or the first part of a build number or date (401776, 2022).
+_VERSION_TOKEN: Final = re.compile(r"^\d+[.\-]\d")
+_BUILD_NUMBER_TOKEN: Final = re.compile(r"^\d{4,}$")
 _SLUG_SEPARATORS: Final = re.compile(r"[_\-]+")
 # macOS installers put a language between the slug and the version
 # (dungeon_keeper_2_enUS_1_7_.pkg), sometimes followed by "gog". Lowercase.
@@ -314,6 +315,12 @@ def _slug_starts_installer(slug: str, installer_stem: str) -> bool:
         return False
     rest = stem_tokens[len(slug_tokens) :]
     if not rest or _VERSION_TOKEN.match(rest[0]):
+        return True
+    # A year in the title (anno_1404_gold_edition) reads like a build number or a
+    # date, so one counts only when nothing but numbers and a "(build)" follow it.
+    if _BUILD_NUMBER_TOKEN.match(rest[0]) and all(
+        token.isdigit() or token.startswith("(") for token in rest[1:]
+    ):
         return True
     if rest[0] not in GOG_INSTALLER_LANGUAGES:
         return False
