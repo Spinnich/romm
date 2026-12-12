@@ -37,7 +37,6 @@ async function mountCard(game: RelatedGame, source: RelatedGameSource) {
 
 describe("RelatedGameCard with GOG games", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     vi.spyOn(window, "open").mockReturnValue(null);
     lookup.mockRejectedValue(new Error("not found"));
   });
