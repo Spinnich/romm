@@ -42,7 +42,7 @@ function primaryLabel(wrapper: ReturnType<typeof mountViewer>) {
   return wrapper.find(".r-snapshot-viewer__primary").text();
 }
 
-/** The details list as label to value text. */
+/** The details list, each label mapped to its value cell. */
 function detailRows(wrapper: ReturnType<typeof mountViewer>) {
   const labels = wrapper.findAll("dt").map((dt) => dt.text());
   const values = wrapper.findAll("dd");
