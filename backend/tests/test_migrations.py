@@ -7,7 +7,7 @@ not the other goes unnoticed until autogenerate proposes dropping it.
 import importlib.util
 import re
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import alembic.config
@@ -1519,49 +1519,3 @@ def test_the_sort_key_backfill_keeps_its_original_rule(mocker):
     assert (
         migration._sort_key("The Legend of Zelda 2") == "legend of zelda 000000000002"
     )
-
-
-def test_the_pico_8_slug_revision_keeps_pico_8_folders_and_reverses(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    migration = _load_migration("0162_pico_8_slug.py")
-    for slug, fs_slug in (
-        ("pico", "pico"),
-        ("pico", "pico8"),
-        ("pico", "pico-8"),
-        ("snes", "snes"),
-    ):
-        make_platform(slug, fs_slug=fs_slug)
-    # pico8 reaches PICO-8 through a binding to pico, which now names the Sega
-    # Pico; pico-8 is a stale row whose binding is gone.
-    bindings = {"pico8": "pico"}
-    config = SimpleNamespace(PLATFORMS_BINDING=bindings, PLATFORMS_VERSIONS={})
-    monkeypatch.setattr(cm, "get_config", lambda: config)
-    monkeypatch.setattr(cm, "add_platform_binding", bindings.__setitem__)
-    monkeypatch.setattr(cm, "remove_platform_binding", bindings.pop)
-
-    def slugs(connection: sa.Connection) -> set[tuple[str, str]]:
-        return set(connection.execute(sa.text("SELECT fs_slug, slug FROM platforms")))
-
-    with sync_engine.begin() as connection:
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
-            upgraded = slugs(connection)
-            upgraded_bindings = dict(bindings)
-            migration.downgrade()
-            downgraded = slugs(connection)
-
-    assert upgraded == {
-        ("pico", "pico-8"),
-        ("pico8", "pico-8"),
-        ("pico-8", "pico-8"),
-        ("snes", "snes"),
-    }
-    assert upgraded_bindings == {"pico": "pico-8", "pico8": "pico-8"}
-    assert downgraded == {
-        ("pico", "pico"),
-        ("pico8", "pico"),
-        ("pico-8", "pico"),
-        ("snes", "snes"),
-    }
-    assert bindings == {"pico8": "pico"}

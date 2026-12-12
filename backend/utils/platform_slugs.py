@@ -361,7 +361,7 @@ class UniversalPlatformSlug(enum.StrEnum):
     PHILIPS_CD_I = "philips-cd-i"
     PHILIPS_VG_5000 = "philips-vg-5000"
     PHOTOCD = "photocd"
-    PICO_8 = "pico-8"
+    PICO = "pico"
     PINBALL = "pinball"
     PINBALLFX = "pinballfx"
     PINBALLFX2 = "pinballfx2"

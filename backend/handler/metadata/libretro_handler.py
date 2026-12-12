@@ -257,7 +257,7 @@ LIBRETRO_PLATFORM_LIST: Final[dict[UPS, str]] = {
     UPS.VIRTUALBOY: "Nintendo - Virtual Boy",
     UPS.WII: "Nintendo - Wii",
     UPS.WIIU: "Nintendo - Wii U",
-    UPS.PICO_8: "PICO-8",
+    UPS.PICO: "PICO-8",
     UPS.QUAKE: "Quake",
     UPS.QUAKE2: "Quake II",
     UPS.QUAKE3: "Quake III",

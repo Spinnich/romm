@@ -1792,7 +1792,7 @@ SCREENSAVER_PLATFORM_LIST: dict[UPS, SlugToSSId] = {
     },
     UPS.PC_FX: {"id": 72, "name": "PC-FX", "alternative_names": ["NEC PC-FX"]},
     UPS.PEGASUS: {"id": 83, "name": "Aamber Pegasus"},
-    UPS.PICO_8: {"id": 234, "name": "Pico-8"},
+    UPS.PICO: {"id": 234, "name": "Pico-8"},
     UPS.PINBALL: {"id": 197, "name": "Pinball", "alternative_names": ["Flipper"]},
     UPS.FPINBALL: {"id": 199, "name": "Future Pinball"},
     UPS.POCKET_CHALLENGE_V2: {

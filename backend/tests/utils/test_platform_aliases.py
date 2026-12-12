@@ -74,8 +74,7 @@ def test_resolves_easyrpg_to_rpg_maker():
     [
         ("sgb", UPS.GB),
         ("sgb-msu1", UPS.GB),
-        ("pico", UPS.SEGA_PICO),
-        ("pico8", UPS.PICO_8),
+        ("pico8", UPS.PICO),
         ("sfc", UPS.SFAM),
         ("pc60", UPS.PC_6001),
         ("vemulator", UPS.VMU),
