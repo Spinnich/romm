@@ -1503,6 +1503,8 @@ class TestIdentifyRomReassociation:
             sha1_hash="sha1",
             title_id=None,
             fs_name="New Name.zip",
+            header_title=None,
+            title_id_is_shared=False,
         )
         db.update_rom.assert_called_once()
         rom_id, data = db.update_rom.call_args.args
@@ -1573,6 +1575,8 @@ class TestIdentifyRomReassociation:
             sha1_hash="",
             title_id="0100ABCD12340000",
             fs_name="New Name.zip",
+            header_title=None,
+            title_id_is_shared=False,
         )
 
     async def test_files_are_reconciled_in_place(self, patched):

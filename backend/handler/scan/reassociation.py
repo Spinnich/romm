@@ -7,7 +7,7 @@ from adapters.services.sigil import SHARED_TITLE_ID_PLATFORM_SLUGS
 from handler.database import db_rom_handler
 from handler.filesystem.roms_handler import FSRom, ParsedRomFiles
 from models.platform import Platform
-from models.rom import Rom
+from models.rom import Rom, RomFile
 
 
 def find_shared_fs_names(fs_roms: Iterable[FSRom]) -> frozenset[str]:
@@ -16,11 +16,18 @@ def find_shared_fs_names(fs_roms: Iterable[FSRom]) -> frozenset[str]:
     return frozenset(name for name, count in counts.items() if count > 1)
 
 
-def _unique_title_id(platform: Platform, parsed: ParsedRomFiles) -> str | None:
-    """The file's title id, or None where unrelated games can share one."""
-    if platform.slug in SHARED_TITLE_ID_PLATFORM_SLUGS:
+def _header_title(title_id: str | None, rom_files: Iterable[RomFile]) -> str | None:
+    """The disc header's title from the first file holding the ROM's title id."""
+    if not title_id:
         return None
-    return parsed.identity.title_id
+    return next(
+        (
+            f.header_title
+            for f in rom_files
+            if f.title_id == title_id and f.header_title
+        ),
+        None,
+    )
 
 
 def find_missing_rom(
@@ -42,7 +49,9 @@ def find_missing_rom(
         crc_hash=parsed.crc_hash,
         md5_hash=parsed.md5_hash,
         sha1_hash=parsed.sha1_hash,
-        title_id=_unique_title_id(platform, parsed),
+        title_id=parsed.identity.title_id,
+        header_title=_header_title(parsed.identity.title_id, parsed.rom_files),
+        title_id_is_shared=platform.slug in SHARED_TITLE_ID_PLATFORM_SLUGS,
         # A filename that several discovered files use identifies none of them.
         fs_name=None if fs_name in shared_fs_names else fs_name,
     )
@@ -53,7 +62,13 @@ def matched_identity(platform: Platform, match: Rom, parsed: ParsedRomFiles) -> 
     hashes = (parsed.crc_hash, parsed.md5_hash, parsed.sha1_hash)
     if all(hashes) and (match.crc_hash, match.md5_hash, match.sha1_hash) == hashes:
         return "file hash"
-    title_id = _unique_title_id(platform, parsed)
-    if title_id and match.title_id == title_id:
+    title_id = parsed.identity.title_id
+    if not title_id or match.title_id != title_id:
+        return "filename"
+    if platform.slug not in SHARED_TITLE_ID_PLATFORM_SLUGS:
+        return "title id"
+    header_title = _header_title(title_id, parsed.rom_files)
+    stored_files = db_rom_handler.rom_files_for_rom_id(match.id)
+    if header_title and header_title == _header_title(title_id, stored_files):
         return "title id"
     return "filename"

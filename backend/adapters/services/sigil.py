@@ -47,9 +47,10 @@ SIGIL_EXTRACT_PLATFORM_SLUGS: Final[dict[str, str]] = {
 # rom-converto read (no sigil save target) still places the saves.
 _TITLE_ID_IS_SAVE_ID_PLATFORM_SLUGS: Final = frozenset({UPS.XBOX360})
 
-# Platforms whose title id is a product number that unrelated games can share.
+# Platforms whose title id is a product number that unrelated games can share, so
+# only the disc's header title beside it identifies a game.
 SHARED_TITLE_ID_PLATFORM_SLUGS: Final = frozenset(
-    {UPS.SATURN, UPS.SEGACD, UPS.SEGACD32}
+    {UPS.DC, UPS.SATURN, UPS.SEGACD, UPS.SEGACD32}
 )
 
 # The platforms sigil collects and restores saves for. DS and the Sega cartridge

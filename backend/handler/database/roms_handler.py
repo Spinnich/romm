@@ -4145,10 +4145,16 @@ class DBRomsHandler(DBBaseHandler):
         sha1_hash: str | None = None,
         title_id: str | None = None,
         fs_name: str | None = None,
+        header_title: str | None = None,
+        title_id_is_shared: bool = False,
         session: Session = INJECTED_SESSION,
     ) -> Rom | None:
         """Find the missing ROM on a platform that a scanned file matches by all
         three hashes, then title id, then exact filename.
+
+        Args:
+            title_id_is_shared: Whether unrelated games can share the title id, so
+                it only matches together with `header_title`.
 
         Returns:
             The single matching ROM, or None when there is no unambiguous one.
@@ -4163,10 +4169,22 @@ class DBRomsHandler(DBBaseHandler):
                     Rom.sha1_hash == sha1_hash,
                 )
             )
-        if title_id:
+        if title_id and not title_id_is_shared:
             # Moving a file into a folder with extra files changes its hashes,
             # but not its title id.
             identities.append((Rom.title_id == title_id,))
+        elif title_id and header_title:
+            identities.append(
+                (
+                    Rom.title_id == title_id,
+                    Rom.files.any(
+                        and_(
+                            RomFile.title_id == title_id,
+                            RomFile.header_title == header_title,
+                        )
+                    ),
+                )
+            )
         if fs_name:
             # The plain comparison can use the (platform_id, fs_name) index.
             by_name: list[ColumnElement[bool]] = [
@@ -4185,7 +4203,18 @@ class DBRomsHandler(DBBaseHandler):
                     )
                 )
             if title_id:
-                by_name.append(func.coalesce(Rom.title_id, "") == "")
+                no_conflict = [func.coalesce(Rom.title_id, "") == ""]
+                if title_id_is_shared and not header_title:
+                    no_conflict.append(Rom.title_id == title_id)
+                elif title_id_is_shared:
+                    # An entry scanned before header titles were stored has none.
+                    no_conflict.append(
+                        and_(
+                            Rom.title_id == title_id,
+                            not_(Rom.files.any(RomFile.header_title.is_not(None))),
+                        )
+                    )
+                by_name.append(or_(*no_conflict))
             identities.append(tuple(by_name))
 
         for identity in identities:
