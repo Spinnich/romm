@@ -43,6 +43,8 @@ from utils.platform_slugs import UniversalPlatformSlug as UPS
 
 SEGACD_BLOCK = 64
 SEGACD_VOLUME = 0x2000
+VMU_BLOCK = 512
+VMU_VOLUME = 0x20000
 
 
 @pytest.fixture
@@ -159,6 +161,31 @@ def segacd_volume(saves: list[tuple[str, int, int]]) -> bytes:
     form[0x18:0x20] = struct.pack(">4H", *[files] * 4)
     form[0x20:0x40] = b"SEGA_CD_ROM\0\1\0\0\0RAM_CARTRIDGE___"
     volume[-SEGACD_BLOCK:] = form
+    return bytes(volume)
+
+
+def dreamcast_volume(names: tuple[str, ...]) -> bytes:
+    """A formatted 128 KiB VMU holding a one-block save under each name."""
+    volume = bytearray(VMU_VOLUME)
+    root, fat, directory = 255, 254, 253
+    links = dict.fromkeys(range(256), 0xFFFC) | {root: 0xFFFA, fat: 0xFFFA}
+    links |= {block: block - 1 for block in range(242, 254)} | {241: 0xFFFA}
+    for slot, name in enumerate(names):
+        block = 199 - slot
+        links[block] = 0xFFFA
+        at = directory * VMU_BLOCK + slot * 32
+        volume[at : at + 32] = (
+            struct.pack("<BBH", 0x33, 0, block)
+            + name.encode("ascii").ljust(12)
+            + bytes(8)
+            + struct.pack("<HH4x", 1, 0)
+        )
+    for block, link in links.items():
+        struct.pack_into("<H", volume, fat * VMU_BLOCK + 2 * block, link)
+    volume[root * VMU_BLOCK : root * VMU_BLOCK + 16] = b"\x55" * 16
+    struct.pack_into(
+        "<8H", volume, root * VMU_BLOCK + 0x44, root, fat, 1, directory, 13, 0, 200, 0
+    )
     return bytes(volume)
 
 
@@ -825,6 +852,16 @@ async def test_a_shared_saturn_volume_merge_keeps_a_companions_save(
             lambda names: segacd_volume([(name, 1, 0x11) for name in names]),
             ("KAN_FLICKY_", "KAN_PYRAMID"),
             id="segacd",
+        ),
+        pytest.param(
+            UPS.DC,
+            "T13301N",
+            "redream",
+            {},
+            "vmu0.bin",
+            dreamcast_volume,
+            ("GUNDAM_OTHER", "GUNDAM_US_  "),
+            id="dreamcast",
         ),
     ],
 )
