@@ -36,6 +36,8 @@ The minimum can be raised for a feature that is worth it. If a newer feature wou
 - A table that triggers on `roms` fill goes in `TRIGGER_FILLED_TABLES` in `table_copy.py`, or the copy fills it twice.
 - A column with a rule of its own (only one of two columns may be set, for example) needs a value in `SPECIAL` in `tests/islands/postgresql_migration/full_database.py`, which fills every table for the tests.
 
+Before the commit, `verification.py` compares every table's row count and a sample of its records. The comparison in `samples.py` doesn't use the converters in `values.py`, so that it notices a mistake in them.
+
 The tests run when `ROMM_DB_DRIVER` is `mariadb` or `mysql`, and need a PostgreSQL server at `TARGET_DB_HOST` and `TARGET_DB_PORT` with the user from `backend/romm_test/setup_postgresql.sql`. Without that server they are skipped locally and fail in CI.
 
 ## Gallery search

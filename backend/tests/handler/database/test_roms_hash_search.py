@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 from tests.factories import make_rom
 
+from handler.auth.rom_visibility import UNRESTRICTED
 from handler.database import db_collection_handler, db_rom_handler
 from models.collection import SmartCollection
 from models.platform import Platform
@@ -231,3 +232,14 @@ class TestSearchQueryShape:
         assert "crc_hash" in sql
         assert "md5_hash" not in sql
         assert "sha1_hash" not in sql
+
+
+def test_a_hash_given_in_capitals_finds_the_rom(aero: Rom, multi_disc: Rom) -> None:
+    by_rom = db_rom_handler.get_rom_by_hash(
+        sha1_hash=AERO_SHA1.upper(), visibility=UNRESTRICTED
+    )
+    by_file = db_rom_handler.get_rom_by_hash(
+        md5_hash=DISC_ONE_MD5.upper(), visibility=UNRESTRICTED
+    )
+    assert by_rom is not None and by_rom.id == aero.id
+    assert by_file is not None and by_file.id == multi_disc.id

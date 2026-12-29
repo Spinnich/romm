@@ -36,6 +36,13 @@ def quoted(conn: sa.Connection, name: str) -> str:
     return conn.dialect.identifier_preparer.quote(name)
 
 
+def row_count(conn: sa.Connection, table: str) -> int:
+    count: int = conn.exec_driver_sql(
+        f"SELECT COUNT(*) FROM {quoted(conn, table)}"  # nosec B608
+    ).scalar_one()
+    return count
+
+
 def check_source(conn: sa.Connection) -> bool:
     """Stop unless `conn` holds a RomM database this release can read.
 

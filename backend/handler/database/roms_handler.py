@@ -4320,9 +4320,9 @@ class DBRomsHandler(DBBaseHandler):
 
         Returns the first visible ROM that matches any of the provided hash values.
         """
-        # Build filters for non-nil IDs
+        # Stored digests are lowercase, and PostgreSQL compares them exactly.
         filters = [
-            column == value
+            column == value.lower()
             for value, column in [
                 (crc_hash, Rom.crc_hash),
                 (md5_hash, Rom.md5_hash),

@@ -17,13 +17,14 @@ import sqlalchemy as sa
 from islands.postgresql_migration import checks, databases
 from islands.postgresql_migration.errors import MigrationError
 from islands.postgresql_migration.table_copy import CopyResult, copy_database
+from islands.postgresql_migration.verification import Report, report_lines, verify_copy
 from logger.log_stream_handler import LogStreamHandler
 from logger.logger import log
 from models import load_all_models
 from utils.database import describe_server
 
 
-def migrate(*, backup_done: bool) -> CopyResult:
+def migrate(*, backup_done: bool) -> tuple[CopyResult, Report]:
     """Run the whole move, keeping nothing in the new database unless all of it worked.
 
     Args:
@@ -55,9 +56,11 @@ def migrate(*, backup_done: bool) -> CopyResult:
             result = copy_database(source, target)
             log.info("Preparing the new database for use")
             target.exec_driver_sql("ANALYZE")
+            log.info("Comparing row counts and sample records")
+            report = verify_copy(source, target, result)
             # A RomM started meanwhile may have saved rows the copy didn't see.
             checks.check_unused(source, "old")
-    return result
+    return result, report
 
 
 def _confirm_backup(backup_done: bool) -> None:
@@ -86,8 +89,22 @@ def _reason(exc: Exception) -> str:
     return str(cause)
 
 
-def _report_success(result: CopyResult, seconds: float) -> None:
+def _report_success(result: CopyResult, report: Report, seconds: float) -> None:
     url = databases.target_url()
+    for line in report_lines(report):
+        log.info(line)
+    for name, table in report.rebuilt.items():
+        if table.new_rows > table.old_rows:
+            log.info(
+                f"{name} has more rows than before, because PostgreSQL keeps names "
+                "apart that differ only in capital letters or accents."
+            )
+        elif table.new_rows < table.old_rows:
+            log.warning(
+                f"{name} has fewer rows than before, so search, filters or collections "
+                "may miss some games. No other data is affected. Please report this to "
+                "RomM."
+            )
     for column, count in sorted(result.cleaned.items()):
         log.warning(
             f"Removed characters PostgreSQL can't store from {count:,} values in {column}"
@@ -98,8 +115,9 @@ def _report_success(result: CopyResult, seconds: float) -> None:
             f"{', '.join(result.unknown_tables)}"
         )
     log.info(
-        f"SUCCESS: copied {sum(result.rows.values()):,} rows from {len(result.rows)} "
-        f"tables in {seconds:,.0f} seconds, and every row count matches."
+        f"SUCCESS: copied {report.rows:,} rows from {len(report.copied)} tables in "
+        f"{seconds:,.0f} seconds. Every row count matches, and so do all "
+        f"{report.compared:,} sample records."
     )
     log.info(
         "To switch RomM to the new database, set ROMM_DB_DRIVER=postgresql, "
@@ -135,9 +153,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     started = time.monotonic()
     try:
-        result = migrate(backup_done=args.backup_done)
-    except (MigrationError, sa.exc.SQLAlchemyError, psycopg.Error) as exc:
-        log.error(f"FAILED: {_reason(exc)}")
+        result, report = migrate(backup_done=args.backup_done)
+    except Exception as exc:
+        if isinstance(exc, (MigrationError, sa.exc.SQLAlchemyError, psycopg.Error)):
+            log.error(f"FAILED: {_reason(exc)}")
+        else:
+            log.exception("FAILED: an unexpected error. Please report it to RomM.")
         log.error(
             "The new database holds none of your data, and the old one still works. "
             "Fix the problem and run the command again."
@@ -146,7 +167,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         log.error("STOPPED: the new database holds none of your data. Run it again.")
         return 130
-    _report_success(result, time.monotonic() - started)
+    _report_success(result, report, time.monotonic() - started)
     return 0
 
 

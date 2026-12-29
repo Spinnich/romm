@@ -25,6 +25,8 @@ from config import DB_NAME, ROMM_DB_DRIVER
 from handler.database.base_handler import sync_engine
 from islands.postgresql_migration import checks, databases, table_copy
 from islands.postgresql_migration.errors import MigrationError
+from islands.postgresql_migration.values import converter
+from islands.postgresql_migration.verification import verify_copy
 from models.base import BaseModel
 from utils.database import get_db_url
 
@@ -179,6 +181,70 @@ def test_every_table_in_the_database_has_a_model(
 ) -> None:
     # The copy goes by the models, so it would leave out a table without one.
     assert _copy(source, target).unknown_tables == []
+
+
+@pytest.mark.parametrize(
+    "damage, reported",
+    [
+        ("DELETE FROM play_sessions WHERE id = 100", "play_sessions has 4 of 5"),
+        (
+            "UPDATE snapshot_states SET slot = 'moved' WHERE snapshot_id = 100",
+            "Record 100 .* of snapshot_states is missing",
+        ),
+        (
+            "UPDATE roms SET summary = summary || '!' WHERE id = 107",
+            "roms.summary in 1 of 5 sample records, such as 107",
+        ),
+        (
+            "UPDATE saves SET created_at = created_at + interval '5 hours'",
+            "saves.created_at in 5 of 5",
+        ),
+        # A stored `null` that became an empty column.
+        (
+            "UPDATE devices SET sync_config = NULL WHERE CAST(sync_config AS text) = 'null'",
+            "devices.sync_config in 1 of 5",
+        ),
+        (
+            "UPDATE roms SET igdb_metadata = jsonb_set(igdb_metadata, '{big}', '1') "
+            "WHERE id = 100",
+            "roms.igdb_metadata in 1 of 5",
+        ),
+    ],
+)
+def test_a_damaged_copy_is_noticed(
+    source: sa.Engine, target: sa.Engine, damage: str, reported: str
+) -> None:
+    result = _copy(source, target)
+    with source.connect() as old, target.begin() as new:
+        verify_copy(old, new, result)
+        new.exec_driver_sql(damage)
+        with pytest.raises(MigrationError, match=reported):
+            verify_copy(old, new, result)
+
+
+def test_a_damaged_copy_is_not_kept(
+    source: sa.Engine, empty_target: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def capitalised(column: sa.Column[Any], target: sa.Dialect) -> Any:
+        return str.upper if str(column) == "roms.summary" else converter(column, target)
+
+    monkeypatch.setattr(table_copy, "converter", capitalised)
+
+    with pytest.raises(MigrationError, match="roms.summary") as caught:
+        migrate_to_postgresql.migrate(backup_done=False)
+
+    assert "name" not in str(caught.value).lower()
+    with empty_target.connect() as conn:
+        checks.check_target(conn)
+
+
+def test_an_enum_value_romm_does_not_know_is_reported(
+    source: sa.Engine, target: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unknown = LookupError("'GONE' is not among the defined enum values")
+    monkeypatch.setattr(table_copy, "_copy_table", Mock(side_effect=unknown))
+    with pytest.raises(MigrationError, match="table holds a value .* 'GONE'"):
+        _copy(source, target)
 
 
 def test_new_rows_get_ids_the_source_never_used(
@@ -389,7 +455,8 @@ def test_a_source_from_a_newer_romm_is_refused(
 
 
 @pytest.mark.parametrize(
-    "error, code", [(MigrationError("why"), 1), (KeyboardInterrupt(), 130)]
+    "error, code",
+    [(MigrationError("why"), 1), (TypeError("a bug"), 1), (KeyboardInterrupt(), 130)],
 )
 def test_a_move_that_stops_exits_with_a_failure(
     error: BaseException, code: int, monkeypatch: pytest.MonkeyPatch

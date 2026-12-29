@@ -10,8 +10,9 @@ from typing import Any, Final
 
 import sqlalchemy as sa
 
-from islands.postgresql_migration.checks import ALEMBIC_TABLE, quoted
+from islands.postgresql_migration.checks import ALEMBIC_TABLE, quoted, row_count
 from islands.postgresql_migration.errors import MigrationError
+from islands.postgresql_migration.samples import Sample
 from islands.postgresql_migration.values import CLEANERS, converter, source_expression
 from logger.logger import log
 from models.base import BaseModel
@@ -37,9 +38,11 @@ PROGRESS_SECONDS: Final = 5
 
 @dataclass
 class CopyResult:
-    """What a copy did, for the closing report."""
+    """What a copy did, for checking it and for the closing report."""
 
+    # Rows each table has in the source.
     rows: dict[str, int] = field(default_factory=dict)
+    samples: dict[str, Sample] = field(default_factory=dict)
     # Values that lost characters PostgreSQL can't store, by "table.column".
     cleaned: Counter[str] = field(default_factory=Counter)
     # Source tables no RomM model describes.
@@ -50,7 +53,7 @@ def copy_database(source: sa.Connection, target: sa.Connection) -> CopyResult:
     """Replace every row of `target` with those of `source`, in `target`'s transaction.
 
     Raises:
-        MigrationError: The two schemas differ, or a table's row counts do.
+        MigrationError: The two schemas differ, or a value can't be read.
     """
     tables = copied_tables(target)
     columns = {table.name: _copied_columns(source, target, table) for table in tables}
@@ -59,11 +62,14 @@ def copy_database(source: sa.Connection, target: sa.Connection) -> CopyResult:
     _clear(target, tables)
     with _deferred_forward_keys(target, tables):
         for table in tables:
-            result.rows[table.name] = _copy_table(
-                source, target, table, columns[table.name], result.cleaned
-            )
+            try:
+                _copy_table(source, target, table, columns[table.name], result)
+            except LookupError as exc:
+                raise MigrationError(
+                    f"The {table.name} table holds a value this version of RomM "
+                    f"doesn't know: {exc}"
+                ) from exc
     _advance_sequences(source, target, tables)
-    _check_row_counts(target, result.rows)
     return result
 
 
@@ -134,17 +140,18 @@ def _copy_table(
     target: sa.Connection,
     table: sa.Table,
     columns: Sequence[sa.Column[Any]],
-    cleaned: Counter[str],
-) -> int:
-    """Copy one table, returning how many rows the source has."""
-    total = source.execute(sa.select(sa.func.count()).select_from(table)).scalar_one()
+    result: CopyResult,
+) -> None:
+    total = row_count(source, table.name)
+    sample = Sample(columns, total)
+    result.rows[table.name], result.samples[table.name] = total, sample
     name = quoted(target, table.name)
     names = ", ".join(quoted(target, column.name) for column in columns)
     psycopg_connection: Any = target.connection.driver_connection
     copied, chunk, reported = 0, FIRST_CHUNK_ROWS, time.monotonic()
     # Left open after an error, the reads would fail the source's own cleanup, and that
     # second error would hide the first.
-    with closing(_converted_rows(source, target, table, columns, cleaned)) as rows:
+    with closing(_converted_rows(source, target, sample, result.cleaned)) as rows:
         while copied < total:
             sent = 0
             with (
@@ -166,27 +173,25 @@ def _copy_table(
                 reported = time.monotonic()
                 log.info(f"  {table.name}: {copied:,} of {total:,} rows")
     log.info(f"Copied {table.name}: {copied:,} rows")
-    return total
 
 
 def _converted_rows(
     source: sa.Connection,
     target: sa.Connection,
-    table: sa.Table,
-    columns: Sequence[sa.Column[Any]],
+    sample: Sample,
     cleaned: Counter[str],
 ) -> Generator[list[Any]]:
-    """Every row of `table`, in the values PostgreSQL takes."""
+    """Every row of `sample`'s table, in the values PostgreSQL takes."""
     converters = [
-        (index, column.name, convert)
-        for index, column in enumerate(columns)
+        (index, str(column), convert)
+        for index, column in enumerate(sample.columns)
         if (convert := converter(column, target.dialect))
     ]
     with source.execute(
-        sa.select(*map(source_expression, columns)),
+        sa.select(*map(source_expression, sample.columns)),
         execution_options={"yield_per": FETCH_ROWS},
     ) as rows:
-        for row in rows:
+        for row in sample.watch(rows):
             values = list(row)
             for index, name, convert in converters:
                 value = values[index]
@@ -194,7 +199,7 @@ def _converted_rows(
                     continue
                 values[index] = convert(value)
                 if convert in CLEANERS and values[index] != value:
-                    cleaned[f"{table.name}.{name}"] += 1
+                    cleaned[name] += 1
             yield values
 
 
@@ -223,15 +228,3 @@ def _advance_sequences(
             ),
             {"table": name, "column": column.name, "next": counters[table.name] or 1},
         )
-
-
-def _check_row_counts(target: sa.Connection, expected: dict[str, int]) -> None:
-    wrong = []
-    for name, rows in expected.items():
-        found = target.exec_driver_sql(
-            f"SELECT COUNT(*) FROM {quoted(target, name)}"  # nosec B608
-        ).scalar_one()
-        if found != rows:
-            wrong.append(f"{name} has {found:,} of {rows:,}")
-    if wrong:
-        raise MigrationError(f"Some rows are missing: {', '.join(wrong)}.")
