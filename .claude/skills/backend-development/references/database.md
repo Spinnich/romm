@@ -29,6 +29,15 @@ The minimum can be raised for a feature that is worth it. If a newer feature wou
 3. If the team agrees, the new minimum is announced at least one release ahead, with an upgrade guide.
 4. The minimum is raised in its own PR (`MIN_POSTGRESQL_MAJOR`, CI, docs and any startup check), and the feature follows in a later one.
 
+### Moving a MariaDB or MySQL database to PostgreSQL
+
+`backend/migrate_to_postgresql.py` copies a database into an empty PostgreSQL one, with its code in `islands/postgresql_migration/`. It goes by the models and the current schema, so most new tables and columns need no change there. Two cases do:
+
+- A table that triggers on `roms` fill goes in `TRIGGER_FILLED_TABLES` in `table_copy.py`, or the copy fills it twice.
+- A column with a rule of its own (only one of two columns may be set, for example) needs a value in `SPECIAL` in `tests/islands/postgresql_migration/full_database.py`, which fills every table for the tests.
+
+The tests run when `ROMM_DB_DRIVER` is `mariadb` or `mysql`, and need a PostgreSQL server at `TARGET_DB_HOST` and `TARGET_DB_PORT` with the user from `backend/romm_test/setup_postgresql.sql`. Without that server they are skipped locally and fail in CI.
+
 ## Gallery search
 
 The gallery search never scans `roms`, whose rows carry every provider's metadata blob. It matches against `roms_search`, a narrow copy of each ROM's folded name, aliases and filename. Triggers on `roms` keep it in sync, as they do `roms_facets` for the filter values. The search index is on `roms_search`: FULLTEXT on MariaDB and MySQL, pg_trgm on PostgreSQL. `utils/fulltext.py` reads InnoDB's full-text token sizes and stopwords from the server and splits search words the way its parser does, so a search can require the words the FULLTEXT index holds and check the rest with `LIKE`.

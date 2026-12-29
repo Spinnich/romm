@@ -110,6 +110,15 @@ DB_PORT: Final[int] = safe_int(
 # Kept under the idle `wait_timeout` a host may impose; -1 never recycles.
 DB_POOL_RECYCLE_SECONDS: Final[int] = safe_int(_get_env("DB_POOL_RECYCLE_SECONDS"), 300)
 
+# MOVE TO POSTGRESQL
+# The new database that migrate_to_postgresql.py copies the one above into.
+TARGET_DB_HOST: Final[str | None] = _get_env("TARGET_DB_HOST")
+TARGET_DB_PORT: Final[int] = safe_int(_get_env("TARGET_DB_PORT"), 5432)
+TARGET_DB_NAME: Final[str] = _get_env("TARGET_DB_NAME", "romm")
+TARGET_DB_USER: Final[str | None] = _get_env("TARGET_DB_USER")
+TARGET_DB_PASSWD: Final[str | None] = _get_env("TARGET_DB_PASSWD")
+TARGET_DB_QUERY_JSON: Final[str | None] = _get_env("TARGET_DB_QUERY_JSON")
+
 # REDIS
 REDIS_HOST: Final[str | None] = _get_env("REDIS_HOST")
 REDIS_PORT: Final[int] = safe_int(_get_env("REDIS_PORT"), 6379)

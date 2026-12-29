@@ -68,8 +68,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The MariaDB and MySQL legs also move their database to a PostgreSQL one.
           - db: mariadb
+            # renovate: datasource=docker depName=postgres
+            postgres: "19"
           - db: mysql
+            postgres: "16"
           # The oldest supported version. It has no marker comment, so Renovate leaves it alone.
           - db: postgresql
             postgres: "16"
@@ -159,6 +163,7 @@ jobs:
           DB_HOST: 127.0.0.1
           DB_PORT: ${{ matrix.db == 'mariadb' && job.services.mariadb.ports['3306'] || matrix.db == 'mysql' && job.services.mysql.ports['3306'] || job.services.postgresql.ports['5432'] }}
           ROMM_DB_DRIVER: ${{ matrix.db }}
+          TARGET_DB_PORT: ${{ job.services.postgresql.ports['5432'] }}
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: ${{ job.services.valkey.ports['6379'] }}
           HYPOTHESIS_PROFILE: ci
